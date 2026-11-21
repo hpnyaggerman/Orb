@@ -80,6 +80,7 @@ async def copy_endpoint(endpoint_id: int, name: str) -> EndpointRow | None:
             "INSERT INTO endpoints (url, api_key, completion_mode, proxy, kind, name) VALUES (?, ?, ?, ?, 'chat', ?)",
             (source["url"], source["api_key"], source["completion_mode"], source["proxy"], name),
         )
+        assert cur.lastrowid is not None
         new_id = cur.lastrowid
         for column, role in (("active_model_config_id", "writer"), ("agent_active_model_config_id", "agent")):
             if not source[column]:
