@@ -906,8 +906,9 @@ function cloudFields(connection) {
   return `${unknown}<div class="ig-grid">
       <label>API key<input type="password" ${connField("api_key")} value="${escAttr(entry.api_key || "")}" placeholder="Paste your key"></label>
       ${baseUrl}
+      <label>Proxy<input ${connField("proxy")} value="${escAttr(entry.proxy || "")}" placeholder="socks5://127.0.0.1:1080"></label>
     </div>
-    <div class="image-gen-note">Choose the model, resolution, and reference image for each style under <strong>Styles</strong> above.</div>
+    <div class="image-gen-note">Choose the model, resolution, and reference image for each style under <strong>Styles</strong> above. A proxy set here routes this connection only.</div>
     ${capabilityLine(preset)}${docs}`;
 }
 
@@ -999,7 +1000,22 @@ function captureConnections() {
       ...entry,
       api_key: get("api_key") ?? entry.api_key ?? "",
       base_url: get("base_url") ?? entry.base_url ?? "",
+      proxy: get("proxy") ?? entry.proxy ?? "",
     };
+  }
+}
+
+const PROXY_SCHEMES = ["http:", "https:", "socks5:", "socks5h:"];
+
+/** Whether the server would keep this proxy: empty, or one of the four schemes naming a host. It stores anything else as none. */
+function usableProxy(value) {
+  const text = (value || "").trim();
+  if (!text) return true;
+  try {
+    const url = new URL(text);
+    return PROXY_SCHEMES.includes(url.protocol) && Boolean(url.hostname);
+  } catch {
+    return false;
   }
 }
 
@@ -1018,6 +1034,7 @@ function addConnection() {
     ...existing,
     api_key: existing.api_key || "",
     base_url: existing.base_url || "",
+    proxy: existing.proxy || "",
   };
   pendingConnections.add(id);
   rebuildConnections();
@@ -1049,7 +1066,7 @@ function refreshConnectionState(el) {
   }
   refreshConnectionSummary();
   renderStyles(openStyleIds());
-  if (["api_key", "base_url", "api_url"].includes(el.dataset.igConnField)) loadModels(id);
+  if (["api_key", "base_url", "api_url", "proxy"].includes(el.dataset.igConnField)) loadModels(id);
 }
 
 function revealConnection(id) {
@@ -1405,6 +1422,15 @@ async function saveSettings() {
   const next = readConfig();
   const button = document.getElementById("ig-save");
   if (button?.disabled) return;
+  // The server stores a proxy it cannot use as no proxy, which would silently turn into a direct connection.
+  const unusable = Object.entries(next.cloud.providers).find(([, entry]) => !usableProxy(entry.proxy));
+  if (unusable) {
+    toast(
+      `${connectionLabel(unusable[0])}: the proxy must start with http://, https://, socks5:// or socks5h:// and name a host`,
+      "error",
+    );
+    return;
+  }
   if (button) button.disabled = true;
   try {
     const res = await api.put(`/workflows/${WORKFLOW_ID}/config`, { config: next });

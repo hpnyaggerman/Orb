@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from ...core import DECISION_COLUMNS, RESERVED_FRAGMENT_IDS
+from ...core.utils import match_folded
 from ...database import (
     InteractiveFragmentReorderLaneMismatch,
     create_interactive_fragment,
@@ -15,7 +16,6 @@ from ...database import (
     delete_mood_fragment,
     get_interactive_fragment,
     get_interactive_fragments,
-    get_mood_fragment,
     get_mood_fragments,
     reorder_interactive_fragments,
     update_interactive_fragment,
@@ -31,6 +31,11 @@ from ..schemas import (
 )
 
 router = APIRouter()
+
+
+def _missing_profile(error: Exception) -> HTTPException | None:
+    """The 404 for a profile that names no endpoint, or None for any other failure."""
+    return HTTPException(status_code=404, detail="Profile not found") if "FOREIGN KEY constraint failed" in str(error) else None
 
 
 def _checked(payload: dict, existing: dict[str, Any] | None = None) -> dict:
@@ -50,9 +55,9 @@ async def api_list_mood_fragments():
 
 @router.post("/api/fragments")
 async def api_create_mood_fragment(data: MoodFragmentCreate):
-    existing = await get_mood_fragment(data.id)
-    if existing:
-        raise HTTPException(status_code=400, detail="Mood fragment with this ID already exists")
+    taken = match_folded(data.id, [row["id"] for row in await get_mood_fragments()])
+    if taken is not None:
+        raise HTTPException(status_code=400, detail=f"Mood fragment ID '{data.id}' is read as the existing '{taken}'")
     return await create_mood_fragment(data.model_dump())
 
 
@@ -81,12 +86,18 @@ async def api_list_interactive_fragments():
 
 @router.post("/api/interactive-fragments")
 async def api_create_interactive_fragment(data: InteractiveFragmentCreate):
-    if data.id in RESERVED_FRAGMENT_IDS:
-        raise HTTPException(status_code=400, detail=f"'{data.id}' is a reserved fragment ID")
-    existing = await get_interactive_fragment(data.id)
-    if existing:
-        raise HTTPException(status_code=400, detail="Interactive fragment with this ID already exists")
-    result = await create_interactive_fragment(_checked(data.model_dump()))
+    reserved = match_folded(data.id, sorted(RESERVED_FRAGMENT_IDS))
+    if reserved is not None:
+        raise HTTPException(status_code=400, detail=f"'{data.id}' is read as the reserved fragment ID '{reserved}'")
+    taken = match_folded(data.id, [row["id"] for row in await get_interactive_fragments()])
+    if taken is not None:
+        raise HTTPException(status_code=400, detail=f"Interactive fragment ID '{data.id}' is read as the existing '{taken}'")
+    try:
+        result = await create_interactive_fragment(_checked(data.model_dump()))
+    except Exception as error:
+        if (missing := _missing_profile(error)) is not None:
+            raise missing from error
+        raise
     if not result:
         raise HTTPException(status_code=500, detail="Failed to create interactive fragment")
     return result
@@ -111,10 +122,17 @@ async def api_update_interactive_fragment(fid: str, data: InteractiveFragmentUpd
     # For legacy fields, null means "not supplied". Decision fields use null to
     # clear values such as the threshold when switching to roll mode.
     payload = {
-        key: value for key, value in data.model_dump(exclude_unset=True).items() if value is not None or key in DECISION_COLUMNS
+        key: value
+        for key, value in data.model_dump(exclude_unset=True).items()
+        if value is not None or key in DECISION_COLUMNS or key == "profile_endpoint_id"
     }
     payload = _checked(payload, dict(existing))
-    result = await update_interactive_fragment(fid, payload)
+    try:
+        result = await update_interactive_fragment(fid, payload)
+    except Exception as error:
+        if (missing := _missing_profile(error)) is not None:
+            raise missing from error
+        raise
     if not result:
         raise HTTPException(status_code=404, detail="Interactive fragment not found")
     return result

@@ -10,7 +10,7 @@ from ..core.settings import Settings
 from ..database.models import PhraseGroup
 from ..inference import CachedBase, LLMClient, lane_template_thinking
 from ..prompting.tool_catalog import enabled_schemas
-from ..prompting.tool_schemas import build_state_tool
+from ..prompting.tool_schemas import build_state_tool, wire_field
 from ..workflows.enablement import disabled_workflow_tool_names
 from .passes.director import build_direct_scene_override
 from .passes.editor import build_feedback_override, feedback_active
@@ -18,7 +18,7 @@ from .passes.editor.length_guard import LengthGuard, resolve_length_guard
 from .passes.state import StateContract
 from .passes.state.contract import NON_SCENE_FIELD_TYPES
 from .predicates import agent_enabled, is_dual_model
-from .state import ModelLane, PipelineConfig
+from .state import FragmentModel, ModelLane, PipelineConfig
 from .tools import AGENT_PASS_TOOLS
 
 
@@ -34,6 +34,7 @@ def resolve_pipeline_config(
     phrase_bank: list[PhraseGroup] | None,
     schema_overrides: Mapping[str, dict],
     cache_shape: str = "",
+    fragment_models: Mapping[str, FragmentModel] | None = None,
 ) -> PipelineConfig:
     """Build the immutable per-turn config.
 
@@ -110,6 +111,7 @@ def resolve_pipeline_config(
         do_edit=audit_enabled or length_guard is not None,
         writer_lane=writer_lane,
         agent_lane=agent_lane,
+        fragment_models=fragment_models or {},
     )
 
 
@@ -170,19 +172,22 @@ def build_writer_tools_blob(
     # Required stays on the wire, where schema-decoding upstreams honor it, except for one-field steps (docs/architecture/kv-cache.md).
     if settings.get("director_individual_fragments", 0):
         direct_scene = _without_required(direct_scene)
-    overrides: dict = {"direct_scene": _names_only(direct_scene, {row["id"] for row in scene_rows})}
+    overrides: dict = {"direct_scene": _names_only(direct_scene, {wire_field(row["id"]) for row in scene_rows})}
     if agentic_lorebook:
         enabled_tools["select_lorebook"] = True
     if dynamic_world:
         enabled_tools["propose_world_changes"] = True
     if feedback_active(feedback_fragments, agent_on=agent_on):
         overrides["give_feedback"] = _names_only(
-            _without_required(build_feedback_override(feedback_fragments)), {row["id"] for row in feedback_fragments}
+            _without_required(build_feedback_override(feedback_fragments)),
+            {wire_field(row["id"]) for row in feedback_fragments},
         )
         enabled_tools["give_feedback"] = True
     # The union of every fragment the state tool may carry, before or after the Writer, so both steps share one byte-stable
     # blob. The schema depends only on configuration; state writes never rebuild it.
     if tool_fragments := contract.tool_fragments():
-        overrides["update_state"] = _names_only(build_state_tool(tool_fragments), {fragment.id for fragment in tool_fragments})
+        overrides["update_state"] = _names_only(
+            build_state_tool(tool_fragments), {wire_field(fragment.id) for fragment in tool_fragments}
+        )
         enabled_tools["update_state"] = True
     return overrides, enabled_tools

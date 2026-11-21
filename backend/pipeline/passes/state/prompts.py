@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from ....core import MAX_ACTIVE_ENTRIES, MAX_STATE_TEXT_CHARS, StateFragment, StateView
+from ....core import MAX_ACTIVE_ENTRIES, MAX_STATE_TEXT_CHARS, StateEntry, StateFragment, StateView, turn_tag, value_text
+from ....prompting.tool_schemas import wire_field
 from .._prompting import REASONING_GUIDANCE, tool_call_instruction
 
 STATE_PREAMBLE = (
@@ -38,32 +39,70 @@ def entry_aliases(fragments: Sequence[StateFragment], view: StateView) -> list[A
     for fragment in fragments:
         if fragment.mode != "entries":
             continue
-        for entry in view.active(fragment.id):
-            out.append(AliasedEntry(f"e{len(out) + 1}", fragment.id, entry.entry_id))
+        for entry in _shown(fragment, view):
+            # A protected entry is listed as fixed and gets no id: it cannot be retired.
+            if not entry.protected:
+                out.append(AliasedEntry(f"e{len(out) + 1}", fragment.id, entry.entry_id))
     return out
 
 
-def _field_section(fragment: StateFragment, view: StateView, aliases: Sequence[AliasedEntry]) -> str:
+def _shown(fragment: StateFragment, view: StateView) -> list[StateEntry]:
+    """The entries an Agent call is shown: one hidden from the Director is kept from every Agent call."""
+    return [entry for entry in view.active(fragment.id) if not entry.hidden_director]
+
+
+def _hidden_note(count: int) -> str:
+    """Tell the call that entries are hidden on purpose, so it neither restores nor replaces what it cannot see."""
+    if count == 1:
+        return (
+            "One entry of this list is hidden from you on purpose. Do not try to work out what it says or why, "
+            "and do not add an entry to stand in for it."
+        )
+    return (
+        f"{count} entries of this list are hidden from you on purpose. Do not try to work out what they say or why, "
+        "and do not add entries to stand in for them."
+    )
+
+
+def _field_section(
+    fragment: StateFragment,
+    view: StateView,
+    aliases: Sequence[AliasedEntry],
+    *,
+    cap: int | None = MAX_ACTIVE_ENTRIES,
+    tag: str | None = None,
+) -> str:
     entries = view.active(fragment.id)
+    shown = _shown(fragment, view)
     lines: list[str] = []
     if fragment.mode == "entries":
-        lines.append(f"{fragment.heading} -- list, {len(entries)} of {MAX_ACTIVE_ENTRIES} entries (parameter: {fragment.id})")
+        count = f"{len(entries)} of {cap} entries" if cap is not None else f"{len(entries)} entries"
+        lines.append(f"{fragment.heading} -- list, {count} (parameter: {wire_field(fragment.id)})")
         lines.append(f"What to record: {fragment.description}")
         by_entry = {alias.entry_id: alias.alias for alias in aliases if alias.fragment_id == fragment.id}
-        lines.extend(f"- [{by_entry[entry.entry_id]}] {entry.text}" for entry in entries)
+        lines.extend(f"- [{by_entry.get(entry.entry_id, 'fixed')}] {entry.text}{turn_tag(entry, tag)}" for entry in shown)
         if not entries:
             lines.append("(no entries yet)")
+        if len(shown) < len(entries):
+            lines.append(_hidden_note(len(entries) - len(shown)))
         lines.append(
             "Add only new entries. Put the id of an entry that no longer holds in `retire`; to correct one, "
             "retire it and add the corrected text."
         )
-        if len(entries) >= MAX_ACTIVE_ENTRIES:
+        if cap is not None and len(entries) >= cap:
             lines.append("This list is full: retire entries before adding any.")
     else:
-        lines.append(f"{fragment.heading} -- one value (parameter: {fragment.id})")
+        lines.append(f"{fragment.heading} -- one value (parameter: {wire_field(fragment.id)})")
         lines.append(f"What to record: {fragment.description}")
         if not entries:
             lines.append("Current value: (none yet)")
+        elif len(shown) < len(entries):
+            lines.append(
+                "Current value: hidden from you on purpose. Do not try to work out what it is or why, and leave this "
+                "field empty."
+            )
+        elif any(entry.protected for entry in entries):
+            lines.append(f"Current value (fixed; leave this field empty): {value_text(entries).strip()}")
         elif len(entries) == 1:
             lines.append(f"Current value: {entries[0].text}")
         else:
@@ -83,11 +122,13 @@ def build_state_request(
     scene_direction: str = "",
     decision_guidance: str = "",
     user_message: str = "",
+    cap: int | None = MAX_ACTIVE_ENTRIES,
+    tag: str | None = None,
 ) -> str:
     """Build the ``update_state`` request for one call."""
     task = _BEFORE_WRITER_TASK if placement == "before_writer" else _AFTER_REPLY_TASK
     parts = [f"{STATE_PREAMBLE} {task} {_RULES}" + (REASONING_GUIDANCE if reasoning_on else "")]
-    parts.extend(_field_section(fragment, view, aliases) for fragment in fragments)
+    parts.extend(_field_section(fragment, view, aliases, cap=cap, tag=tag) for fragment in fragments)
     if any(fragment.mode == "value" for fragment in fragments):
         parts.append("For fields with one value, write the complete new value only if it changed.")
     parts.append(f"Each value or entry may be at most {MAX_STATE_TEXT_CHARS} characters.")

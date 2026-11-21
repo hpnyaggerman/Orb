@@ -20,7 +20,11 @@ logger = logging.getLogger(__name__)
 
 
 def _log_director_pick_diagnostics(entries: Sequence[Mapping[str, object]], picks: Sequence[str]) -> None:
-    recovered, unmatched = director_pick_diagnostics(entries, picks)
+    recovered, unmatched, linked = director_pick_diagnostics(entries, picks)
+    if linked:
+        logger.info(
+            "Lorebook: %d entry(ies) linked from the picks' content: %s", len(linked), ", ".join(repr(name) for name in linked)
+        )
     if recovered:
         logger.warning(
             "Lorebook: %d director pick(s) matched only after stripping catalog delimiters: %s",
@@ -70,7 +74,7 @@ async def lorebook_select_step(
         yield {"type": "done", "result": LorebookSelectResult()}
         return
 
-    request = build_lorebook_select_prompt(catalog, user_message, reasoning_on=reasoning_on)
+    request = build_lorebook_select_prompt(catalog, user_message)
     trailing = [{"role": "user", "content": request}]
     hyperparams = extract_hyperparams(settings, lane="agent")
 

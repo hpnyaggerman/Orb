@@ -150,6 +150,9 @@ const settingViews = {
   lengthGuardEnforce: (s) => Boolean(s.length_guard_enforce),
   agenticLorebookEnabled: (s) => Boolean(s.agentic_lorebook_enabled),
   directorIndividualFragments: (s) => Boolean(s.director_individual_fragments),
+  directorIndividualSpeakers: (s) => Boolean(s.director_individual_speakers),
+  stateEntryCap: (s) => (s.state_entry_cap === undefined ? 12 : s.state_entry_cap), // null: lists hold any number of entries
+  stateTurnTag: (s) => s.state_turn_tag || "first", // which turn a list entry's tag names: first recorded, or last edit
   hideUntilBaked: (s) => flag(s.hide_streaming_until_baked, false), // keep the streaming reply out of the DOM until final
   preventPromptOverrides: (s) => flag(s.prevent_prompt_overrides, false), // ignore character-card prompt overrides
   showEditorDiff: (s) => flag(s.show_editor_diff, true), // show editor-pass diff highlights

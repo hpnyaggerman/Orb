@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 STATE_FIELD_TYPE = "state"
@@ -30,9 +30,16 @@ MAX_ACTIVE_ENTRIES = 12
 RESERVED_FRAGMENT_IDS = frozenset({"moods", "speaking_plan", "retire"})
 
 AGENT_OPS_BY_MODE: Mapping[str, frozenset[str]] = {"value": frozenset({"set"}), "entries": frozenset({"add", "retire"})}
+# The switches an entry carries: its field, the change kind that sets it and the one that clears it.
+ENTRY_FLAGS: tuple[tuple[str, str, str], ...] = (
+    ("hidden_director", "hide_director", "show_director"),
+    ("hidden_writer", "hide_writer", "show_writer"),
+    ("protected", "protect", "unprotect"),
+)
+_FLAG_OF_OP = {op: (flag, on) for flag, set_op, clear_op in ENTRY_FLAGS for op, on in ((set_op, True), (clear_op, False))}
 USER_OPS_BY_MODE: Mapping[str, frozenset[str]] = {
-    "value": frozenset({"set", "clear", "revise", "retire"}),
-    "entries": frozenset({"add", "revise", "retire"}),
+    "value": frozenset({"set", "clear", "revise", "retire", *_FLAG_OF_OP}),
+    "entries": frozenset({"add", "revise", "retire", "unretire", *_FLAG_OF_OP}),
 }
 
 # Legacy fragment types, mapped at the card read boundary and by the migration.
@@ -141,6 +148,22 @@ class StateEntry:
     text: str
     message_id: int | None = None
     source: str = "agent"
+    hidden_director: bool = False
+    hidden_writer: bool = False
+    protected: bool = False
+    # The turn of the message that first recorded the entry and of the one that last changed its text; None until saved.
+    first_turn: int | None = None
+    turn: int | None = None
+
+    def hidden_from(self, reader: str) -> bool:
+        """Whether *reader* ("director" or "writer") is not sent this entry."""
+        return self.hidden_director if reader == "director" else self.hidden_writer
+
+    @property
+    def agent_locked(self) -> bool:
+        """Whether no Agent call may change the entry: it is protected, or hidden from the Director, and a call cannot
+        rewrite what it is not shown."""
+        return self.protected or self.hidden_director
 
 
 @dataclass(slots=True)
@@ -149,9 +172,17 @@ class StateView:
 
     entries: dict[str, dict[str, StateEntry]] = field(default_factory=dict)
     labels: dict[str, str] = field(default_factory=dict)
+    retired: dict[str, dict[str, StateEntry]] = field(default_factory=dict)
 
     def copy(self) -> StateView:
-        return StateView({fid: dict(active) for fid, active in self.entries.items()}, dict(self.labels))
+        return StateView(
+            {fid: dict(active) for fid, active in self.entries.items()},
+            dict(self.labels),
+            {fid: dict(gone) for fid, gone in self.retired.items()},
+        )
+
+    def knows(self, fragment_id: str, entry_id: str) -> bool:
+        return entry_id in self.entries.get(fragment_id, {}) or entry_id in self.retired.get(fragment_id, {})
 
     def active(self, fragment_id: str) -> list[StateEntry]:
         return list(self.entries.get(fragment_id, {}).values())
@@ -171,16 +202,35 @@ class StateView:
         op = event.get("op")
         active = self.entries.setdefault(fid, {})
         message_id = event.get("message_id")
+        turn = event.get("turn_index")
         source = str(event.get("source") or "agent")
+        retired = self.retired.setdefault(fid, {})
         if op == "add":
-            active[entry_id] = StateEntry(entry_id, str(event.get("text") or ""), message_id, source)
+            active[entry_id] = StateEntry(
+                entry_id, str(event.get("text") or ""), message_id, source, first_turn=turn, turn=turn
+            )
+            retired.pop(entry_id, None)
         elif op == "revise":
-            if entry_id in active:
-                active[entry_id] = StateEntry(entry_id, str(event.get("text") or ""), message_id, source)
+            pool = active if entry_id in active else retired if entry_id in retired else None
+            if pool is not None:
+                pool[entry_id] = replace(
+                    pool[entry_id], text=str(event.get("text") or ""), message_id=message_id, source=source, turn=turn
+                )
         elif op == "retire":
-            active.pop(entry_id, None)
+            if entry_id in active:
+                retired[entry_id] = active.pop(entry_id)
+        elif op == "unretire":
+            if entry_id in retired:
+                active[entry_id] = retired.pop(entry_id)
+        elif op in _FLAG_OF_OP:
+            flag, on = _FLAG_OF_OP[op]
+            pool = active if entry_id in active else retired if entry_id in retired else None
+            if pool is not None:
+                pool[entry_id] = replace(pool[entry_id], **{flag: on})
         if not active:
             self.entries.pop(fid, None)
+        if not retired:
+            self.retired.pop(fid, None)
 
 
 def fold_events(events: Iterable[Mapping[str, Any]], base: StateView | None = None) -> StateView:
@@ -198,6 +248,14 @@ def value_text(entries: Sequence[StateEntry]) -> str:
     if len(entries) == 1:
         return entries[0].text
     return "\n" + "\n".join(f"- {entry.text}" for entry in entries)
+
+
+def turn_tag(entry: StateEntry, which: str | None) -> str:
+    """The suffix naming the turn an entry was first recorded ("first") or last edited ("edit"); empty when *which* is unset."""
+    if not which:
+        return ""
+    turn = entry.first_turn if which == "first" else entry.turn
+    return " (this turn)" if turn is None else f" (turn {turn})"
 
 
 # -- The operation contract ---------------------------------------------------
@@ -252,6 +310,7 @@ def plan_state_ops(
     *,
     source: str,
     new_id: Callable[[], str] = new_entry_id,
+    cap: int | None = MAX_ACTIVE_ENTRIES,
 ) -> tuple[list[dict[str, Any]], list[StateRejection]]:
     """Validate operations, mutate *view* in order, and return events and refusals."""
     allowed_by_mode = AGENT_OPS_BY_MODE if source == "agent" else USER_OPS_BY_MODE
@@ -299,6 +358,13 @@ def plan_state_ops(
                 continue
 
         if op.op == "set":
+            locked = next((entry for entry in active if entry.agent_locked), None)
+            if source == "agent" and locked is not None:
+                if locked.protected:
+                    reject(op, "protected", f"{fragment.label} is protected.")
+                else:
+                    reject(op, "hidden", f"{fragment.label} is hidden from the Director.")
+                continue
             if len(active) == 1:
                 if active[0].text != text:
                     emit(fragment, "revise", active[0].entry_id, text)
@@ -314,8 +380,8 @@ def plan_state_ops(
             if any(_normalized(entry.text) == _normalized(text) for entry in active):
                 reject(op, "duplicate", "Already an active entry.")
                 continue
-            if len(active) >= MAX_ACTIVE_ENTRIES:
-                reject(op, "full", f"{fragment.label} already holds {MAX_ACTIVE_ENTRIES} entries; retire some first.")
+            if cap is not None and len(active) >= cap:
+                reject(op, "full", f"{fragment.label} already holds {cap} entries; retire some first.")
                 continue
             emit(fragment, "add", new_id(), text)
         elif op.op in ("revise", "retire"):
@@ -327,8 +393,83 @@ def plan_state_ops(
                 if current.text != text:
                     emit(fragment, "revise", op.entry_id, text)
             else:
+                current = next(entry for entry in active if entry.entry_id == op.entry_id)
+                if source == "agent" and current.agent_locked:
+                    reason = "protected" if current.protected else "hidden"
+                    reject(op, reason, f"That entry of {fragment.label} is {reason}.")
+                    continue
                 emit(fragment, "retire", op.entry_id)
+        elif op.op == "unretire":
+            gone = view.retired.get(fragment.id, {}).get(op.entry_id)
+            if gone is None:
+                reject(op, "unknown_entry", f"No retired entry {op.entry_id!r} in {fragment.label}.")
+            elif any(_normalized(entry.text) == _normalized(gone.text) for entry in active):
+                reject(op, "duplicate", "Already an active entry.")
+            elif cap is not None and len(active) >= cap:
+                reject(op, "full", f"{fragment.label} already holds {cap} entries; retire some first.")
+            else:
+                emit(fragment, "unretire", op.entry_id, gone.text)
+        elif op.op in _FLAG_OF_OP:
+            flag, on = _FLAG_OF_OP[op.op]
+            current = view.entries.get(fragment.id, {}).get(op.entry_id)
+            # Protection stays with a retired entry; who is shown an entry only matters while it is active.
+            if current is None and flag == "protected":
+                current = view.retired.get(fragment.id, {}).get(op.entry_id)
+            if current is None:
+                which = "entry" if flag == "protected" else "active entry"
+                reject(op, "unknown_entry", f"No {which} {op.entry_id!r} in {fragment.label}.")
+            elif getattr(current, flag) != on:
+                emit(fragment, op.op, op.entry_id, current.text)
     return events, rejections
+
+
+def draft_delta(base: StateView, wanted: StateView, fragment: StateFragment) -> list[dict[str, Any]]:
+    """The fewest user rows that turn *base* into *wanted* for one fragment, in an order the replay accepts."""
+    fid = fragment.id
+    base_active, base_retired = base.entries.get(fid, {}), base.retired.get(fid, {})
+    want_active, want_retired = wanted.entries.get(fid, {}), wanted.retired.get(fid, {})
+    rows: list[dict[str, Any]] = []
+
+    def row(entry_id: str, op: str, text: str) -> None:
+        rows.append(
+            {
+                "fragment_id": fid,
+                "entry_id": entry_id,
+                "op": op,
+                "text": text,
+                "mode": fragment.mode,
+                "fragment_label": fragment.label,
+                "source": "user",
+            }
+        )
+
+    def changes(before: StateEntry, after: StateEntry) -> None:
+        if before.text != after.text:
+            row(after.entry_id, "revise", after.text)
+        for flag, set_op, clear_op in ENTRY_FLAGS:
+            if getattr(before, flag) != getattr(after, flag):
+                row(after.entry_id, set_op if getattr(after, flag) else clear_op, after.text)
+
+    for entry_id, after in want_active.items():
+        if entry_id in base_active:
+            continue
+        before = base_retired.get(entry_id)
+        if before is not None:
+            row(entry_id, "unretire", before.text)
+            changes(before, after)
+        else:
+            row(entry_id, "add", after.text)
+            changes(StateEntry(entry_id, after.text), after)
+    for entry_id, before in [*base_active.items(), *base_retired.items()]:
+        if entry_id in want_active and entry_id not in base_active:
+            continue
+        after = want_active.get(entry_id) or want_retired.get(entry_id)
+        if after is None:
+            continue
+        changes(before, after)
+        if entry_id in base_active and entry_id in want_retired:
+            row(entry_id, "retire", after.text)
+    return rows
 
 
 def carry_events(events: Iterable[Mapping[str, Any]], view: StateView) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -337,7 +478,7 @@ def carry_events(events: Iterable[Mapping[str, Any]], view: StateView) -> tuple[
     dropped: list[dict[str, Any]] = []
     for event in events:
         copy = {key: event.get(key) for key in ("fragment_id", "entry_id", "op", "text", "mode", "fragment_label", "source")}
-        if copy["op"] != "add" and not view.has_entry(str(copy["fragment_id"]), str(copy["entry_id"])):
+        if copy["op"] != "add" and not view.knows(str(copy["fragment_id"]), str(copy["entry_id"])):
             dropped.append(copy)
             continue
         view.apply(copy)

@@ -81,6 +81,7 @@ from .queries.documents import (
     update_document,
 )
 from .queries.endpoints import (
+    copy_endpoint,
     create_endpoint,
     create_model_config,
     delete_endpoint,
@@ -99,6 +100,7 @@ from .queries.fragment_state import (
     get_state_events_for_message,
     get_state_events_for_messages,
     get_state_events_for_path,
+    replace_manual_events,
     snapshot_state_to_message,
 )
 from .queries.group_members import (
@@ -196,6 +198,7 @@ from .queries.phrase_bank import (
 )
 from .queries.reply_prompts import get_reply_prompt, set_reply_prompt
 from .queries.settings import (
+    get_agent_lane_overlay,
     get_card_source_auth,
     get_settings,
     get_workflow_config,

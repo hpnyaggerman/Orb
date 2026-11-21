@@ -10,7 +10,7 @@ from ..core import ChatMessage, ContentPart, Macros, StateView, joined_delta
 from ..core.llm_types import ParsedToolCall
 from ..database.models import DirectorStateRow, GenerationTimingRow
 from ..inference import CachedBase, LLMClient, TextCallRecord
-from ..prompting.lorebook import compute_agentic_lorebook_block
+from ..prompting.lorebook import AGENTIC_LOREBOOK_SCAN_DEPTH, LOREBOOK_SCAN_DEPTH, compute_lorebook_block
 from .passes.editor.length_guard import LengthGuard
 
 
@@ -46,6 +46,15 @@ class ModelLane:
         return self.client.sends_tool_schemas(messages, self.base.model, tools_in_prompt=tools_in_prompt)
 
 
+@dataclass(frozen=True, slots=True)
+class FragmentModel:
+    """The connection and model settings a fragment's own calls run on."""
+
+    client: LLMClient
+    model: str
+    hyperparams: Mapping[str, Any]
+
+
 @dataclass(slots=True)
 class PipelineConfig:
     """Resolved per-turn flags, lanes, and prefixes for ``run_pipeline``."""
@@ -68,6 +77,8 @@ class PipelineConfig:
     # single-model mode they are the same object by construction (see :class:`ModelLane`).
     writer_lane: ModelLane
     agent_lane: ModelLane
+    # The model each fragment that names a profile runs its own call on, by fragment id.
+    fragment_models: Mapping[str, FragmentModel] = field(default_factory=dict)
 
 
 class TurnResultData(TypedDict):
@@ -118,6 +129,7 @@ _DIRECTOR_SEED_FIELDS = (
     "selected_lorebook_entries",
     "inj_block",
     "inj_block_without_moods",
+    "inj_block_replay",
     "scene_direction",
     "writer_lorebook_block",
     "reasoning_director",
@@ -127,6 +139,21 @@ _DIRECTOR_SEED_FIELDS = (
     "state_report",
     "state_view",
     "state_prior",
+)
+
+
+# What a group speaker that runs its own Director takes from the exchange's opening: the parts settled once per exchange.
+_EXCHANGE_SEED_FIELDS = (
+    "decision_evaluations",
+    "decision_cooldowns",
+    "director_decision_guidance",
+    "writer_decision_guidance",
+    "selected_lorebook_entries",
+    "writer_lorebook_block",
+    # The opening's own record (the lorebook pick and the planning call), so it is saved with every reply of the exchange.
+    "calls",
+    "latency_breakdown",
+    "reasoning_director",
 )
 
 
@@ -172,6 +199,9 @@ class TurnState:
     # reply. ``writer_draft`` is the legacy persistence/API name for this source.
     writer_draft: str = ""
     writer_content: str | list[ContentPart] = ""
+    # The Writer's message as Agent calls made after the reply are sent it: the same, less what is hidden from the Director.
+    agent_replay: str | list[ContentPart] = ""
+    inj_block_replay: str | None = None
     # What the Writer's text-mode call sent and streamed back, for Continue.
     writer_call: TextCallRecord | None = None
     reasoning_director: str = ""
@@ -194,9 +224,13 @@ class TurnState:
     # Validated proposals, staged after the assistant message is persisted.
     world_proposals: list[dict] = field(default_factory=list)
 
-    def seed_from(self, director_seed: TurnState) -> None:
-        """Copy the shared exchange Director result into this speaker's state."""
-        for name in _DIRECTOR_SEED_FIELDS:
+    def seed_from(self, director_seed: TurnState, *, own_director: bool = False) -> None:
+        """Copy the exchange's shared state into this speaker's state.
+
+        The whole Director result by default; with *own_director* only what the exchange settles once, because the speaker
+        directs itself.
+        """
+        for name in _EXCHANGE_SEED_FIELDS if own_director else _DIRECTOR_SEED_FIELDS:
             value = getattr(director_seed, name)
             if isinstance(value, list):
                 value = list(value)
@@ -253,17 +287,24 @@ class LorebookTurn:
     """Lorebook inputs threaded through one pipeline turn."""
 
     entries: Sequence[Mapping[str, Any]]
+    messages: Sequence[Mapping[str, Any]]
     agentic: bool
     block: str = ""  # Director-facing lore context in substring mode.
     catalog: str = ""  # Director-facing pick catalog in agentic mode.
     # Frozen so replayed prompts see the same macro values.
     depth_block: str = ""
 
+    @property
+    def scan_depth(self) -> int:
+        return AGENTIC_LOREBOOK_SCAN_DEPTH if self.agentic else LOREBOOK_SCAN_DEPTH
+
     def writer_block(self, director_selected: Sequence[str], macros: Macros | None = None) -> str:
         """Return the lorebook block appended to the Writer prompt."""
         if not self.agentic:
             return self.block
-        return compute_agentic_lorebook_block(self.entries, director_selected, macros)
+        return compute_lorebook_block(
+            self.entries, self.messages, scan_depth=self.scan_depth, director_selected=director_selected, macros=macros
+        )
 
 
 @dataclass(frozen=True, slots=True)

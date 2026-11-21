@@ -68,6 +68,9 @@ class _SettingsBase(ConnectionSettings):
     assistant_tool_groups: ReadOnly[dict[str, bool]]
     searxng_url: ReadOnly[str]  # empty: the assistant's web search has no server to ask
     director_individual_fragments: ReadOnly[int]
+    director_individual_speakers: ReadOnly[int]
+    state_entry_cap: ReadOnly[int | None]
+    state_turn_tag: ReadOnly[str]
     workflows_globally_enabled: ReadOnly[int]
 
 

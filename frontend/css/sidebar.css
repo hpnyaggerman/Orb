@@ -176,6 +176,7 @@
 .fragment-item .frag-label { flex: 1; font-weight: 500; padding-right: 8px; }
 .frag-type-badge { font-size: 11px; color: var(--accent); border: 1px solid var(--accent); border-radius: 4px;
   padding: 3px 4px; }
+.frag-type-badge.frag-badge-inactive { opacity: .4; }
 .frag-toggle-wrapper { display: flex; align-items: center; margin-left: 8px; flex-shrink: 0; position: relative;
   z-index: 1; }
 #sidebar-collapse-btn, .sidebar-expand-btn { --ui-icon-size: 14px; display: none; padding: 4px; background: none;

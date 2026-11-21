@@ -99,7 +99,12 @@ async def estimate_context_size(conv: ConversationRow) -> dict[str, Any]:
     # The Writer's current-state block rides the same injection on every turn.
     writer_state = [fragment for fragment in state_fragments_of(director_frags) if fragment.injects_writer]
     if writer_state:
-        state_block = render_state_block(writer_state, await db.fold_path_state(cid, [m["id"] for m in messages]))
+        state_block = render_state_block(
+            writer_state,
+            await db.fold_path_state(cid, [m["id"] for m in messages]),
+            reader="writer",
+            tag=settings.get("state_turn_tag") or "first",
+        )
         if state_block:
             inj_block = (inj_block + "\n\n" + macros.resolve_message(state_block)).strip()
 

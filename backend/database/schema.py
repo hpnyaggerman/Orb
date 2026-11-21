@@ -43,6 +43,9 @@ CREATE TABLE IF NOT EXISTS settings (
     assistant_tool_groups TEXT NOT NULL DEFAULT '{}',
     searxng_url TEXT NOT NULL DEFAULT '',
     director_individual_fragments INTEGER NOT NULL DEFAULT 0,
+    director_individual_speakers INTEGER NOT NULL DEFAULT 0,
+    state_entry_cap INTEGER DEFAULT 12,
+    state_turn_tag TEXT NOT NULL DEFAULT 'first',
     inspector_open_states TEXT NOT NULL DEFAULT '{"reasoning":true,"tool_calls":false,"injection_block":false,"context_size":true}',
     workflow_config TEXT NOT NULL DEFAULT '{}',
     workflows_globally_enabled INTEGER NOT NULL DEFAULT 1,
@@ -238,7 +241,8 @@ CREATE TABLE IF NOT EXISTS interactive_fragments (
     -- Post-processing only: the Judge question that must answer yes for the fragment to run; '' always runs.
     post_processing_gate TEXT NOT NULL DEFAULT '',
     -- Post-processing only: how many previous replies the gate shows the Judge before the draft.
-    post_processing_gate_replies INTEGER NOT NULL DEFAULT 0
+    post_processing_gate_replies INTEGER NOT NULL DEFAULT 0,
+    profile_endpoint_id INTEGER REFERENCES endpoints(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS conversation_logs (
@@ -324,7 +328,8 @@ CREATE TABLE IF NOT EXISTS endpoints (
     proxy TEXT NOT NULL DEFAULT '',
     -- 'chat' endpoints serve Writer/Agent; 'judge' endpoints serve decision fragments.
     -- Credentials and proxy share a table, but the lanes have separate endpoint lists.
-    kind TEXT NOT NULL DEFAULT 'chat' CHECK (kind IN ('chat', 'judge'))
+    kind TEXT NOT NULL DEFAULT 'chat' CHECK (kind IN ('chat', 'judge')),
+    name TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS model_configs (
@@ -446,13 +451,14 @@ CREATE TABLE IF NOT EXISTS fragment_state_events (
     message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
     fragment_id TEXT NOT NULL,
     entry_id TEXT NOT NULL,
-    op TEXT NOT NULL CHECK (op IN ('add', 'revise', 'retire')),
+    op TEXT NOT NULL CHECK (op IN ('add', 'revise', 'retire', 'unretire', 'hide_director', 'show_director', 'hide_writer', 'show_writer', 'protect', 'unprotect')),
     text TEXT DEFAULT NULL,
     -- The fragment's mode when the change was made; informational, never folded.
     mode TEXT DEFAULT NULL,
     fragment_label TEXT NOT NULL DEFAULT '',
     source TEXT NOT NULL CHECK (source IN ('agent', 'user', 'carried')),
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    manual INTEGER NOT NULL DEFAULT 0 CHECK (manual IN (0, 1))
 );
 
 CREATE INDEX IF NOT EXISTS idx_state_event_message ON fragment_state_events(message_id);

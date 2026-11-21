@@ -10,7 +10,7 @@ from ..core import CardScripts, CastMember, ChatMessage, GroupContextMode, Macro
 from ..core.settings import Settings
 from ..database.models import PhraseGroup
 from ..inference import KVCacheTracker, LLMClient
-from ..prompting import prefix_cache_shape
+from ..prompting import member_macros, prefix_cache_shape
 from .config import resolve_pipeline_config, split_interactive_fragments
 from .events import CoreTurnEvent, PipelineEvent, PublicTurnEvent, ResultEvent
 from .failures import (
@@ -29,7 +29,15 @@ from .passes.judge import JudgeConfig, JudgeResult
 from .passes.state import StateContract, StateStepResult, offered_state_ids, state_step
 from .passes.writer import strip_speaker_label, writer_stage
 from .sheet_update import sheet_update_stage
-from .state import BranchBaseline, LorebookTurn, PipelineConfig, SheetUpdateTurn, TurnState, WorldProposalTurn
+from .state import (
+    BranchBaseline,
+    FragmentModel,
+    LorebookTurn,
+    PipelineConfig,
+    SheetUpdateTurn,
+    TurnState,
+    WorldProposalTurn,
+)
 from .timing import latency_event
 from .workflow_bridge import PostPipelineResult, run_post_pipeline
 from .world_proposal import world_proposal_stage
@@ -90,15 +98,27 @@ async def run_director_stage(
     lorebook: LorebookTurn,
     macros: Macros,
     speaker_keys: str = "",
+    plan_only: bool = False,
+    directs_speaker: bool = False,
+    speaker: CastMember | None = None,
 ) -> AsyncIterator[CoreTurnEvent]:
     """Announce the state changes *state* was seeded with, then direct the turn.
 
     The one Director entry for a solo turn and for a group exchange's shared Director, so both label a failure as the Director's
-    and read the Judge's guidance from *state*.
+    and read the Judge's guidance from *state*. Fragment Descriptions name whoever the run directs: *speaker* when it directs
+    one member of a group, the conversation's character otherwise.
     """
     try:
         if state.state_events or state.state_report["dropped"]:
             yield {"event": "state", "data": state_event_payload(state)}
+        naming = member_macros(macros, speaker, macros.cast) if speaker is not None else macros
+        if naming is not None:
+            # Filled here, before the rows are split, so every request line and per-call output constraint built from them
+            # reads the same; the cached tool definitions carry no Description and stay identical for every speaker.
+            mood_fragments = [{**row, "description": naming.resolve_prompt(row["description"])} for row in mood_fragments]
+            interactive_fragments = [
+                {**row, "description": naming.resolve_prompt(row["description"])} for row in interactive_fragments
+            ]
         scene_fragments, _, _, _ = split_interactive_fragments(interactive_fragments)
         async for ev in director_stage(
             cfg,
@@ -116,6 +136,9 @@ async def run_director_stage(
             speaker_keys=speaker_keys,
             director_decision_guidance=state.director_decision_guidance,
             writer_decision_guidance=state.writer_decision_guidance,
+            plan_only=plan_only,
+            directs_speaker=directs_speaker,
+            naming=naming,
         ):
             yield ev
     except Exception as exc:
@@ -158,6 +181,7 @@ async def run_pipeline(
     run_exchange_final: bool = True,
     state_contract: StateContract | None = None,
     judge_config: JudgeConfig | None = None,
+    fragment_models: Mapping[str, FragmentModel] | None = None,
 ) -> AsyncIterator[PipelineEvent]:
     """Run the director -> writer -> editor passes for one turn.
 
@@ -172,7 +196,7 @@ async def run_pipeline(
     if attachments is None:
         attachments = []
     if lorebook is None:
-        lorebook = LorebookTurn(entries=(), agentic=False)
+        lorebook = LorebookTurn(entries=(), messages=(), agentic=False)
 
     user_message = _resolve_user_message(user_message, macros, card=card, speaker=speaker)
 
@@ -188,6 +212,7 @@ async def run_pipeline(
         phrase_bank=phrase_bank,
         schema_overrides=schema_overrides,
         cache_shape=prefix_cache_shape(context_mode, speaker),
+        fragment_models=fragment_models,
     )
 
     # Feedback and post-processing fragments are handled after the Writer, and
@@ -198,7 +223,7 @@ async def run_pipeline(
     contract = state_contract or StateContract.capture(settings, state_fragments)
 
     # Mutable state threaded through the three passes.
-    state = _open_pipeline_state(director, user_message, judge=judge, director_seed=director_seed)
+    state = _open_pipeline_state(director, user_message, judge=judge, director_seed=director_seed, own_director=run_director)
 
     if run_director:
         async for ev in run_director_stage(
@@ -213,6 +238,9 @@ async def run_pipeline(
             kv_tracker=kv_tracker,
             lorebook=lorebook,
             macros=macros,
+            # Seeded and directing: the exchange's opening already picked the lore and planned the speakers.
+            directs_speaker=director_seed is not None,
+            speaker=speaker,
         ):
             yield ev
 
@@ -330,7 +358,12 @@ def _resolve_user_message(
 
 
 def _open_pipeline_state(
-    director: BranchBaseline, user_message: str, *, judge: JudgeResult | None, director_seed: TurnState | None
+    director: BranchBaseline,
+    user_message: str,
+    *,
+    judge: JudgeResult | None,
+    director_seed: TurnState | None,
+    own_director: bool = False,
 ) -> TurnState:
     """Open the turn's working state, with the Judge's records and a shared Director result already folded in."""
     state = open_turn_state(director, user_message)
@@ -343,7 +376,7 @@ def _open_pipeline_state(
     # Which fields that covers is ``TurnState``'s to say (``_DIRECTOR_SEED_FIELDS``), not this module's -- including the
     # before-Writer state changes, which the driver clears from the seed once the exchange's first reply has anchored them.
     if director_seed is not None:
-        state.seed_from(director_seed)
+        state.seed_from(director_seed, own_director=own_director)
     return state
 
 
@@ -486,11 +519,12 @@ async def _after_reply_state_stage(
             # No decision guidance: it directs the Writer, rides the replayed
             # Writer message already, and the reply is the only record now.
             reply_text=state.resp_text,
-            writer_user_msg=state.writer_content,
+            writer_user_msg=state.agent_replay,
             kv_tracker=kv_tracker,
             reasoning_on=cfg.editor_reasoning_on,
             reasoning_prefill=cfg.editor_reasoning_prefill,
             timing_entries=state.latency_breakdown,
+            fragment_models=cfg.fragment_models,
         ),
     ):
         if ev["type"] == "reasoning":

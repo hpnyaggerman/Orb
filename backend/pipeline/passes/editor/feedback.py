@@ -102,6 +102,8 @@ async def feedback_step(
     logger.info("Feedback step output:\n%s", agent_raw)
 
     live = {fragment["id"] for fragment in feedback_fragments}
-    values = {key: value for key, value in extract_feedback_values(parse_tool_calls(resp)).items() if key in live}
+    values = {
+        key: value for key, value in extract_feedback_values(parse_tool_calls(resp, fields=sorted(live))).items() if key in live
+    }
 
     yield {"type": "done", "result": FeedbackResult(values=values, agent_raw=agent_raw)}

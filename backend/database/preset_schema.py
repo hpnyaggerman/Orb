@@ -67,6 +67,7 @@ SECRET_JSON_PATHS: dict[tuple[str, str], tuple[tuple[str, ...], ...]] = {
     ("settings", "workflow_config"): (
         ("image_gen", "external_comfy", "api_key"),
         ("image_gen", "cloud", "providers", "*", "api_key"),
+        ("image_gen", "cloud", "providers", "*", "proxy"),
     ),
     ("character_cards", "workflow_state"): (("tts", "api_key"),),
     # Card-site logins, keyed by source; the account name beside each token is not a credential.

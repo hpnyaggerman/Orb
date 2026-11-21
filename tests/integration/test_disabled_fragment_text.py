@@ -44,7 +44,7 @@ async def test_disabled_fragment_description_reaches_no_pass(client, db, llm_moc
     passes = {c["pass"] for c in llm_mock.captured}
     assert {"director", "writer", "feedback", "state"} <= passes
     writer_tools = [json.dumps(c["tools"]) for c in llm_mock.captured if c["pass"] == "writer"]
-    assert writer_tools and all('"user_intent"' in tools and '"tone_check"' in tools for tools in writer_tools)
+    assert writer_tools and not any('"user_intent"' in tools or '"tone_check"' in tools for tools in writer_tools)
     disabled = (json.dumps(_DESCRIPTIONS["user_intent"], ensure_ascii=False)[1:-1], _TONE_CHECK)
     for pass_name in passes:
         for request in _requests(llm_mock, pass_name):

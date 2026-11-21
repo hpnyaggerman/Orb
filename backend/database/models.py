@@ -350,6 +350,8 @@ class EndpointRow(TypedDict):
     proxy: str
     # 'chat' for Writer/Agent endpoints, 'judge' for classifier endpoints.
     kind: EndpointKind
+    # What the user calls the profile; empty until named.
+    name: str
 
 
 class ModelConfigRow(TypedDict):
@@ -539,6 +541,7 @@ class InteractiveFragmentRow(TypedDict):
     post_processing_gate: str
     # Post-processing only; previous replies the gate shows the Judge (0 = draft alone).
     post_processing_gate_replies: int
+    profile_endpoint_id: int | None
 
 
 class MoodFragmentRow(TypedDict):
@@ -567,6 +570,7 @@ class FragmentStateEventRow(TypedDict):
     fragment_label: str
     source: str
     created_at: str
+    manual: int
 
 
 class DirectorStateRow(TypedDict):

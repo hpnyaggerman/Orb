@@ -345,6 +345,9 @@ DEFAULT_SETTINGS: Settings = {
     "assistant_tool_groups": {},
     "searxng_url": "",
     "director_individual_fragments": 0,
+    "director_individual_speakers": 0,
+    "state_entry_cap": 12,
+    "state_turn_tag": "first",
     "workflows_globally_enabled": 1,
 }
 

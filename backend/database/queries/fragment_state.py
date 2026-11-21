@@ -8,7 +8,7 @@ from typing import Any, cast
 
 import aiosqlite
 
-from ...core import StateView, fold_events
+from ...core import ENTRY_FLAGS, StateView, fold_events
 from ..connection import get_db, select_rows
 from ..models import FragmentStateEventRow
 
@@ -16,8 +16,8 @@ _SQL_PARAM_CHUNK = 900
 
 _INSERT = (
     "INSERT INTO fragment_state_events "
-    "(conversation_id, message_id, fragment_id, entry_id, op, text, mode, fragment_label, source, created_at) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    "(conversation_id, message_id, fragment_id, entry_id, op, text, mode, fragment_label, source, created_at, manual) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 
@@ -33,6 +33,7 @@ def _row_values(cid: str, message_id: int, event: Mapping[str, Any], now: str) -
         event.get("fragment_label") or "",
         event.get("source") or "agent",
         event.get("created_at") or now,
+        1 if event.get("manual") else 0,
     )
 
 
@@ -58,6 +59,19 @@ async def add_state_events(cid: str, message_id: int, events: Sequence[Mapping[s
         await db.commit()
 
 
+async def replace_manual_events(cid: str, message_id: int, fragment_id: str, events: Sequence[Mapping[str, Any]]) -> None:
+    """Replace one fragment's manual rows on *message_id* with *events*, in one transaction."""
+    now = datetime.now(UTC).isoformat()
+    async with get_db() as db:
+        await db.execute("BEGIN IMMEDIATE")
+        await db.execute(
+            "DELETE FROM fragment_state_events WHERE message_id = ? AND fragment_id = ? AND manual = 1",
+            (message_id, fragment_id),
+        )
+        await db.executemany(_INSERT, [_row_values(cid, message_id, {**event, "manual": 1}, now) for event in events])
+        await db.commit()
+
+
 async def get_state_events_for_path(cid: str, path_message_ids: Sequence[int]) -> list[FragmentStateEventRow]:
     """Return path events in path order, then insertion order within each message."""
     if not path_message_ids:
@@ -71,7 +85,9 @@ async def get_state_events_for_path(cid: str, path_message_ids: Sequence[int]) -
             placeholders = ",".join("?" for _ in chunk)
             rows.extend(
                 await db.execute_fetchall(
-                    f"SELECT * FROM fragment_state_events WHERE conversation_id = ? AND message_id IN ({placeholders})",  # nosec B608 -- placeholders are a fixed-count '?' list
+                    # Each row carries the turn of its message, which the replay keeps on the entry for the turn tags.
+                    "SELECT e.*, m.turn_index FROM fragment_state_events e JOIN messages m ON m.id = e.message_id "
+                    f"WHERE e.conversation_id = ? AND e.message_id IN ({placeholders})",  # nosec B608 -- placeholders are a fixed-count '?' list
                     (cid, *chunk),
                 )
             )
@@ -121,19 +137,30 @@ async def copy_state_events(source_cid: str, target_cid: str, id_map: Mapping[in
 
 
 async def snapshot_state_to_message(cid: str, view: StateView, message_id: int) -> None:
-    """Write active entries as carried events on a summary, keeping their ids."""
-    events = [
-        {
-            "fragment_id": fid,
-            "entry_id": entry.entry_id,
-            "op": "add",
-            "text": entry.text,
-            "fragment_label": view.labels.get(fid, fid),
-            "source": "carried",
-        }
-        for fid, active in view.entries.items()
-        for entry in active.values()
-    ]
+    """Write every known entry as carried events on a summary, keeping ids, flags and whether it is retired."""
+    events: list[dict[str, Any]] = []
+
+    def row(fid: str, entry_id: str, op: str, text: str) -> None:
+        events.append(
+            {
+                "fragment_id": fid,
+                "entry_id": entry_id,
+                "op": op,
+                "text": text,
+                "fragment_label": view.labels.get(fid, fid),
+                "source": "carried",
+            }
+        )
+
+    for fid in dict.fromkeys([*view.entries, *view.retired]):
+        for retired, pool in ((False, view.entries.get(fid, {})), (True, view.retired.get(fid, {}))):
+            for entry in pool.values():
+                row(fid, entry.entry_id, "add", entry.text)
+                for flag, set_op, _ in ENTRY_FLAGS:
+                    if getattr(entry, flag):
+                        row(fid, entry.entry_id, set_op, entry.text)
+                if retired:
+                    row(fid, entry.entry_id, "retire", entry.text)
     await add_state_events(cid, message_id, events)
 
 

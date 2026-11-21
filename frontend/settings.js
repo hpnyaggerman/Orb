@@ -464,6 +464,16 @@ async function saveLengthGuardConfig() {
   }
 }
 
+async function saveStateEntryCap(el) {
+  const cap = parseInt(el.value, 10);
+  if (!(cap >= 1)) {
+    toast("Entries per list must be 1 or more", true);
+    renderToolsPanel();
+    return;
+  }
+  await persistSettings({ state_entry_cap: cap }, renderToolsPanel);
+}
+
 async function toggleWorkflowEnabled(wid, on) {
   try {
     const res = await api.post(`/workflows/${wid}/enabled`, { enabled: on });
@@ -528,6 +538,31 @@ export function renderToolsPanel() {
     '<div class="tool-card-desc">Lets the agent pick relevant lorebook entries. It sees keywords.</div>',
   );
 
+  const capOff = S.stateEntryCap === null;
+  const stateEntriesCard = `<div class="tool-card tool-on">
+    <div class="tool-card-header"><span class="tool-card-name">State entries</span></div>
+    <div class="tool-card-desc">How many entries a list-type state fragment may hold, and which turn its entries are tagged with.</div>
+    <div class="lg-config">
+      <div class="lg-config-row">
+        <div class="lg-field">
+          <label>Entries per list</label>
+          <input id="state-entry-cap" type="number" min="1" step="1" value="${capOff ? "" : S.stateEntryCap}" ${capOff ? "disabled" : ""} data-wf-action="settings:stateEntryCap" data-wf-on="change">
+        </div>
+        <div class="lg-field">
+          <label>Turn tag</label>
+          <select id="state-turn-tag" data-wf-action="settings:stateTurnTag" data-wf-on="change">
+            <option value="first" ${S.stateTurnTag === "first" ? "selected" : ""}>First recorded</option>
+            <option value="edit" ${S.stateTurnTag === "edit" ? "selected" : ""}>Last edit</option>
+          </select>
+        </div>
+      </div>
+      <label class="lg-enforce-label" title="A list may hold any number of entries.">
+        <input type="checkbox" id="state-entry-cap-off" ${capOff ? "checked" : ""} data-wf-action="settings:stateEntryCapOff" data-wf-on="change">
+        No limit
+      </label>
+    </div>
+  </div>`;
+
   const cardById = {};
   for (const t of TOOL_DEFS) {
     const on = !!S.enabledTools[t.id];
@@ -551,6 +586,10 @@ export function renderToolsPanel() {
              <label class="lg-enforce-label" title="Director fills each interactive fragment in its own LLM call. More focused output; higher latency.">
                <input type="checkbox" ${S.directorIndividualFragments ? "checked" : ""} data-wf-action="settings:individualFragments" data-wf-on="change">
                Individual fragment processing
+             </label>
+             <label class="lg-enforce-label" title="Group chats: the Director runs for each speaker right before its reply, and {{char}} in fragment descriptions names that speaker. More focused output; more calls and latency.">
+               <input type="checkbox" ${S.directorIndividualSpeakers ? "checked" : ""} data-wf-action="settings:individualSpeakers" data-wf-on="change">
+               Individual speaker processing
              </label>
            </div>`;
     cardById[t.id] = toggleCard(
@@ -596,6 +635,7 @@ export function renderToolsPanel() {
     divider("Director") +
     cardById.direct_scene +
     agenticLorebookCard +
+    stateEntriesCard +
     divider("Editor") +
     cardById.editor_apply_patch +
     lengthGuardCard;
@@ -1088,6 +1128,10 @@ registerActions("settings", {
     ),
   editorDiff: (el) => persistSettings({ show_editor_diff: el.checked }, renderToolsPanel),
   individualFragments: (el) => persistSettings({ director_individual_fragments: el.checked }, renderToolsPanel),
+  individualSpeakers: (el) => persistSettings({ director_individual_speakers: el.checked }, renderToolsPanel),
+  stateEntryCap: (el) => saveStateEntryCap(el),
+  stateEntryCapOff: (el) => persistSettings({ state_entry_cap: el.checked ? null : 12 }, renderToolsPanel),
+  stateTurnTag: (el) => persistSettings({ state_turn_tag: el.value }, renderToolsPanel),
   agenticLorebook: (el) => persistSettings({ agentic_lorebook_enabled: el.checked }, renderToolsPanel),
   lengthGuard: (el) => persistSettings({ length_guard_enabled: el.checked }, renderToolsPanel),
   lengthGuardEnforce: (el) => persistSettings({ length_guard_enforce: el.checked }, renderToolsPanel),

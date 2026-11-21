@@ -187,20 +187,24 @@ async def writer_stage(
     transport_probe: ChatMessage = {"role": "user", "content": build_multimodal_content("", attachments)}
     tools_sent = cfg.writer_lane.sends_tool_schemas([transport_probe])
 
-    state.writer_content = build_writer_content(
-        state.writer_lorebook_block,
-        state.inj_block,
-        tools_sent,
-        state.effective_msg,
-        attachments,
-        cfg.length_guard,
-        depth_block=depth_block,
-        speaker=speaker,
-        speaker_cue=speaker_cue,
-        macros=macros,
-        prevent_prompt_overrides=bool(settings.get("prevent_prompt_overrides")),
-        context_mode=context_mode,
-    )
+    def content(inj_block: str) -> str | list[ContentPart]:
+        return build_writer_content(
+            state.writer_lorebook_block,
+            inj_block,
+            tools_sent,
+            state.effective_msg,
+            attachments,
+            cfg.length_guard,
+            depth_block=depth_block,
+            speaker=speaker,
+            speaker_cue=speaker_cue,
+            macros=macros,
+            prevent_prompt_overrides=bool(settings.get("prevent_prompt_overrides")),
+            context_mode=context_mode,
+        )
+
+    state.writer_content = content(state.inj_block)
+    state.agent_replay = content(state.inj_block_replay) if state.inj_block_replay is not None else state.writer_content
     state.writer_call = TextCallRecord()
     label_buffer = ""
     label_pending = speaker is not None

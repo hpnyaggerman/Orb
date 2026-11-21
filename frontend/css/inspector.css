@@ -129,6 +129,8 @@ button.inspect-chip:not(.active):hover { color: var(--text-primary); }
 }
 .feedback-row.user-note::before { top: 0; bottom: 0; left: -8px; }
 .state-entry-text { font-size: 13px; white-space: pre-wrap; word-break: break-word; }
+.state-entry.retired .state-entry-text { opacity: .55; }
+.state-entry-actions { flex-wrap: wrap; }
 .state-entry-foot, .state-editor-foot {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; margin-top: 4px;
 }

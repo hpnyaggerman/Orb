@@ -26,6 +26,7 @@ from ....core import (
     with_outcome_text,
 )
 from ....core.settings import Settings
+from ....core.utils import match_folded
 from ....database import (
     create_interactive_fragment,
     create_mood_fragment,
@@ -278,7 +279,7 @@ def new_fragment_id(label: str, taken: Iterable[str]) -> str:
     used = set(taken)
     base = fragment_id = _slug(label)
     number = 2
-    while fragment_id in used:
+    while match_folded(fragment_id, used) is not None:
         fragment_id, number = f"{base}_{number}", number + 1
     return fragment_id
 

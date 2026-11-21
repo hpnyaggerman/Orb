@@ -85,10 +85,30 @@ def _checked_gate_write(payload: dict, existing: Mapping[str, Any] | None) -> di
     return payload
 
 
+_PROFILE_TYPES = ("string", "array", STATE_FIELD_TYPE)
+
+
+def _checked_profile_write(payload: dict, existing: Mapping[str, Any] | None) -> dict:
+    """Keep a profile on the fragment types that get a call of their own.
+
+    A type change away from them clears it, and a partial write to another type discards an incoming one.
+    """
+    field_type = payload.get("field_type", (existing or {}).get("field_type"))
+    if field_type not in _PROFILE_TYPES:
+        if "field_type" in payload:
+            payload["profile_endpoint_id"] = None
+        else:
+            payload.pop("profile_endpoint_id", None)
+    return payload
+
+
 def checked_interactive_write(payload: dict, existing: Mapping[str, Any] | None = None) -> dict:
     """*payload* for a create (no *existing*) or an update of *existing*, its decision, state and gate settings kept to their
     own types and defaulted; :class:`DecisionProblems` when it leaves a decision that would not run."""
-    return _checked_gate_write(
-        _checked_state_write(_checked_decision_write(payload, existing), existing),
+    return _checked_profile_write(
+        _checked_gate_write(
+            _checked_state_write(_checked_decision_write(payload, existing), existing),
+            existing,
+        ),
         existing,
     )

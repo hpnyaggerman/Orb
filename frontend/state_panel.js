@@ -1,13 +1,35 @@
 import { api } from "./api.js";
 import { confirmDelete } from "./modal.js";
-import { interactiveFragmentsView, S } from "./state.js";
+import { interactiveFragmentsView, S, subscribe } from "./state.js";
 import { requestSendPermission } from "./tabLock.js";
 import { $, convUrl, esc, escAttr, toast } from "./utils.js";
 
 const SOURCE_LABELS = { agent: "Agent", user: "You", carried: "Carried" };
 const UPDATE_LABELS = { after_reply: "After reply", before_writer: "Before Writer", manual: "Manual" };
 const INJECT_LABELS = { off: "Not injected", director: "To Director", writer: "To Writer", both: "To both" };
-const HISTORY_VERBS = { add: "added", revise: "revised", retire: "retired" };
+const HISTORY_VERBS = {
+  add: "added",
+  revise: "revised",
+  retire: "retired",
+  unretire: "unretired",
+  hide_director: "hid from the Director",
+  show_director: "showed to the Director",
+  hide_writer: "hid from the Writer",
+  show_writer: "showed to the Writer",
+  protect: "protected",
+  unprotect: "unprotected",
+};
+// The operations that name one entry and carry no text, sent as they are clicked.
+const ENTRY_ACTIONS = new Set([
+  "retire",
+  "unretire",
+  "hide_director",
+  "show_director",
+  "hide_writer",
+  "show_writer",
+  "protect",
+  "unprotect",
+]);
 
 // The last GET /state reply, for the conversation it was read for.
 let panel = null;
@@ -162,7 +184,9 @@ function badgesHtml(f) {
 
 function describe(f) {
   if (!f.configured) return "";
-  const mode = f.mode === "entries" ? `List ${f.entries.length}/${panel.limits.entries}` : "Value";
+  // No limit is set when the cap is off.
+  const of = panel.limits.entries == null ? "" : `/${panel.limits.entries}`;
+  const mode = f.mode === "entries" ? `List ${f.entries.length}${of}` : "Value";
   return [mode, UPDATE_LABELS[f.update] || f.update, INJECT_LABELS[f.inject] || f.inject].join(" · ");
 }
 
@@ -170,7 +194,30 @@ function entryMeta(entry) {
   const parts = [];
   if (entry.turn_index != null) parts.push(`Turn ${entry.turn_index}`);
   parts.push(SOURCE_LABELS[entry.source] || entry.source);
+  if (entry.hidden_director) parts.push("Hidden from Director");
+  if (entry.hidden_writer) parts.push("Hidden from Writer");
+  if (entry.protected) parts.push("Protected");
   return parts.join(" · ");
+}
+
+/** Who is sent the entry, and whether the Agent may change it: one switch each. */
+function curationButtons(entry) {
+  const entryId = entry.entry_id;
+  const reader = (key, name, hidden) =>
+    button(hidden ? `show_${key}` : `hide_${key}`, name, {
+      entryId,
+      pressed: !hidden,
+      cls: hidden ? "" : "btn-active",
+      title: hidden ? `Hidden from the ${name}. Click to show it.` : `Shown to the ${name}. Click to hide it.`,
+    });
+  return (
+    reader("director", "Director", entry.hidden_director) +
+    reader("writer", "Writer", entry.hidden_writer) +
+    button(entry.protected ? "unprotect" : "protect", entry.protected ? "Unprotect" : "Protect", {
+      entryId,
+      title: entry.protected ? "The Agent may change this again." : "Keep the Agent from changing this.",
+    })
+  );
 }
 
 function isEditing(f, op, entryId = "") {
@@ -196,10 +243,11 @@ function entryHtml(f, entry, actions) {
   let buttons = "";
   if (!f.read_only) {
     buttons =
-      actions === "value"
+      curationButtons(entry) +
+      (actions === "value"
         ? button("edit-value", "Edit") + button("clear", "Clear", { cls: "btn-danger" })
         : button("revise", "Edit", { entryId: entry.entry_id }) +
-          button("retire", "Retire", { entryId: entry.entry_id, cls: "btn-danger" });
+          button("retire", "Retire", { entryId: entry.entry_id, cls: "btn-danger" }));
   }
   return `<div class="state-entry${entry.source === "user" ? " user-entry" : ""}">
     <div class="state-entry-text">${esc(entry.text)}</div>
@@ -208,6 +256,24 @@ function entryHtml(f, entry, actions) {
       ${buttons ? `<span class="state-entry-actions">${buttons}</span>` : ""}
     </div>
   </div>`;
+}
+
+/** A list's retired entries, each with the control that brings it back. */
+function retiredHtml(f) {
+  if (!f.retired?.length) return "";
+  const tip = f.full ? "The list is full: retire an entry first" : "";
+  const rows = f.retired
+    .map((entry) => {
+      const back = f.read_only
+        ? ""
+        : `<span class="state-entry-actions">${button("unretire", "Unretire", { entryId: entry.entry_id, disabled: f.full, title: tip })}</span>`;
+      return `<div class="state-entry retired">
+        <div class="state-entry-text">${esc(entry.text)}</div>
+        <div class="state-entry-foot"><span class="state-entry-meta">${esc(entryMeta(entry))}</span>${back}</div>
+      </div>`;
+    })
+    .join("");
+  return `<div class="state-note state-retired-head">Retired</div>${rows}`;
 }
 
 function bodyHtml(f) {
@@ -222,7 +288,7 @@ function bodyHtml(f) {
   if (!entries.length && !adding)
     parts.push(`<div class="state-empty">${f.mode === "value" ? "No value yet." : "No entries yet."}</div>`);
   parts.push(rows);
-  if (f.read_only) return parts.join("");
+  if (f.read_only) return parts.join("") + retiredHtml(f);
   if (f.mode === "value") {
     if (isEditing(f, "set")) parts.push(editorHtml());
     else {
@@ -235,9 +301,15 @@ function bodyHtml(f) {
     parts.push(editorHtml());
   } else {
     const tip = f.full ? "The list is full: retire an entry first" : "";
-    parts.push(`<div class="state-frag-actions">${button("add", "Add entry", { disabled: f.full, title: tip })}</div>`);
+    const all = entries.length
+      ? button("hide_all", "Hide all", { title: "Hide every entry from the Director and the Writer" }) +
+        button("show_all", "Show all", { title: "Show every entry to the Director and the Writer" })
+      : "";
+    parts.push(
+      `<div class="state-frag-actions">${all}${button("add", "Add entry", { disabled: f.full, title: tip })}</div>`,
+    );
   }
-  return parts.join("");
+  return parts.join("") + retiredHtml(f);
 }
 
 function historyHtml(f) {
@@ -357,7 +429,12 @@ function onClick(e) {
   if (!fragmentId) return;
   const entryId = target.dataset.entryId || "";
   const entries = panel?.fragments.find((f) => f.fragment_id === fragmentId)?.entries || [];
-  switch (target.dataset.stateAction) {
+  const action = target.dataset.stateAction;
+  if (ENTRY_ACTIONS.has(action)) {
+    applyOperation({ fragment_id: fragmentId, op: action, entry_id: entryId });
+    return;
+  }
+  switch (action) {
     case "history": {
       const opening = !historyOpen.has(fragmentId);
       if (opening) historyOpen.add(fragmentId);
@@ -388,8 +465,9 @@ function onClick(e) {
     case "clear":
       applyOperation({ fragment_id: fragmentId, op: "clear" });
       break;
-    case "retire":
-      applyOperation({ fragment_id: fragmentId, op: "retire", entry_id: entryId });
+    case "hide_all":
+    case "show_all":
+      applyOperation({ fragment_id: fragmentId, op: action });
       break;
     case "delete-orphan":
       deleteOrphan(fragmentId);
@@ -415,6 +493,9 @@ function onInput(e) {
   const count = e.target.closest(".state-editor")?.querySelector(".state-editor-count");
   if (count) count.textContent = `${e.target.value.length}/${panel.limits.text}`;
 }
+
+// The cap decides what "full" means and what the list's count is shown against.
+subscribe("settings", (patch) => "state_entry_cap" in patch && isShown() && refreshState());
 
 const content = $("state-panel-content");
 if (content) {

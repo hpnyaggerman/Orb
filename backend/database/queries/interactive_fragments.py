@@ -24,6 +24,7 @@ _BASE_WRITE_COLUMNS = (
     "post_processing_gate",
     "post_processing_gate_replies",
     *STATE_COLUMNS,
+    "profile_endpoint_id",
 )
 
 
@@ -87,6 +88,7 @@ async def create_interactive_fragment(data: dict) -> InteractiveFragmentRow | No
         payload.get("post_processing_gate") or "",
         payload.get("post_processing_gate_replies") or 0,
         *(payload.get(column) for column in STATE_COLUMNS),
+        payload.get("profile_endpoint_id"),
         *(payload.get(column) for column in DECISION_COLUMNS),
     )
     async with get_db() as db:

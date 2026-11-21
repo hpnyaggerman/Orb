@@ -28,6 +28,7 @@ from ...core import (
     upgrade_legacy_fragment,
 )
 from ...core.card_scripts import card_render_options, is_display_script
+from ...core.utils import fold_key, match_folded
 from ..connection import (
     build_set_clause,
     check_expected,
@@ -114,9 +115,9 @@ def _card_fragment_entries(raw: Any) -> list[dict]:
             continue
         if not (isinstance(label, str) and label.strip()):
             continue
-        if fid in seen or not entry.get("enabled", True):
+        if fold_key(fid) in seen or not entry.get("enabled", True):
             continue
-        seen.add(fid)
+        seen.add(fold_key(fid))
         out.append(entry)
     return out
 
@@ -169,7 +170,7 @@ def card_embedded_fragments(card: Mapping[str, Any] | None) -> tuple[list[MoodFr
 
     interactive: list[InteractiveFragmentRow] = []
     for i, raw_entry in enumerate(_card_fragment_entries(frags.get("interactive"))):
-        if raw_entry["id"] in RESERVED_FRAGMENT_IDS:
+        if match_folded(raw_entry["id"], sorted(RESERVED_FRAGMENT_IDS)) is not None:
             continue
         # Shared card files keep the legacy progressive and direction-note types
         # indefinitely, so they are mapped to state fragments here, permanently.
@@ -269,11 +270,11 @@ def merge_fragments_by_id(base: list, extra: Sequence[Mapping[str, Any]]) -> lis
     The rule ``card_embedded_fragments`` states and every caller has to apply: a card can never hijack a user-configured
     fragment, and two cards naming the same id contribute it once.
     """
-    seen = {fragment["id"] for fragment in base}
+    seen = {fold_key(fragment["id"]) for fragment in base}
     for fragment in extra:
-        if fragment["id"] not in seen:
+        if fold_key(fragment["id"]) not in seen:
             base.append(fragment)
-            seen.add(fragment["id"])
+            seen.add(fold_key(fragment["id"]))
     return base
 
 

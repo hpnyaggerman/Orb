@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import AsyncIterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from ....core import (
@@ -15,6 +15,7 @@ from ....core import (
     StateRejection,
     build_multimodal_content,
     extract_hyperparams,
+    match_folded,
     plan_state_ops,
     resolve_inline,
     value_text,
@@ -25,7 +26,7 @@ from ....database.models import GenerationTimingRow
 from ....inference import CachedBase, KVCacheTracker, LLMClient, parse_tool_calls, reasoning_cfg
 from ....prompting import compute_style_injection_block, render_state_block, resolve_mood_fragment_randoms
 from ....prompting.tool_catalog import require_tool
-from ....prompting.tool_schemas import build_direct_scene_tool
+from ....prompting.tool_schemas import build_direct_scene_tool, wire_field
 from ...events import CoreTurnEvent, StateData
 from ...failures import STAGE_DIRECTOR, step_failure_warning
 from ...timing import latency_event, timed_events
@@ -37,7 +38,7 @@ from .prompts import build_director_scene_step_prompt, build_director_tool_promp
 
 if TYPE_CHECKING:
     from ....core import Macros
-    from ...state import BranchBaseline, LorebookTurn, PipelineConfig, TurnState
+    from ...state import BranchBaseline, FragmentModel, LorebookTurn, PipelineConfig, TurnState
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +115,7 @@ def _with_description(key: str, prop: dict, descriptions: Mapping[str, str]) -> 
     return {**prop, "description": descriptions[key]} if key in descriptions else prop
 
 
-def _live_direct_scene_schema(tool_schema: dict, fragments: Sequence[Mapping[str, Any]]) -> dict:
+def _live_direct_scene_schema(tool_schema: dict, fragments: Sequence[Mapping[str, Any]], plans_speakers: bool = True) -> dict:
     """The blob's ``direct_scene`` narrowed to the fields *fragments* make live.
 
     The shared blob offers every defined fragment by name only, with nothing required, so an enable toggle never rewrites the
@@ -123,13 +124,13 @@ def _live_direct_scene_schema(tool_schema: dict, fragments: Sequence[Mapping[str
     parameter list and is the per-call ``json_schema``, which narrows text-mode grammars and structured-output endpoints (the
     chat transport drops it).
     """
-    descriptions = {fragment["id"]: fragment["description"] for fragment in fragments}
-    required = {fragment["id"] for fragment in fragments if fragment.get("required")}
+    descriptions = {wire_field(fragment["id"]): fragment["description"] for fragment in fragments}
+    required = {wire_field(fragment["id"]) for fragment in fragments if fragment.get("required")}
     params = tool_schema["function"]["parameters"]
     properties = {
         key: _with_description(key, value, descriptions)
         for key, value in params.get("properties", {}).items()
-        if key in descriptions or key in ("moods", _SPEAKING_PLAN_FIELD)
+        if key in descriptions or key == "moods" or (plans_speakers and key == _SPEAKING_PLAN_FIELD)
     }
     return {
         **tool_schema,
@@ -149,12 +150,13 @@ def _step_schema(tool_schema: dict, keep: str, stage: Mapping[str, Any] | None =
     carry; the speaking plan's synthetic stage keeps the blob's own text.
     """
     params = tool_schema["function"]["parameters"]
-    prop = params.get("properties", {}).get(keep)
+    wire = wire_field(keep)
+    prop = params.get("properties", {}).get(wire)
     if prop is None:
         return None
     if stage is not None and stage is not SPEAKING_PLAN_STAGE:
-        prop = _with_description(keep, prop, {keep: stage["description"]})
-    return {"type": "object", "properties": {keep: prop}, "required": [keep] if keep in (params.get("required") or []) else []}
+        prop = _with_description(wire, prop, {wire: stage["description"]})
+    return {"type": "object", "properties": {wire: prop}, "required": [wire] if wire in (params.get("required") or []) else []}
 
 
 @dataclass(slots=True)
@@ -176,7 +178,7 @@ class DirectorResult:
 
 
 def apply_tool_calls(
-    tool_calls: Sequence[Mapping[str, Any]], current_moods: list[str], mood_ids: Collection[str]
+    tool_calls: Sequence[Mapping[str, Any]], current_moods: list[str], mood_ids: Sequence[str]
 ) -> tuple[list[str], dict]:
     """Extract values from tool calls.
 
@@ -192,6 +194,7 @@ def apply_tool_calls(
         if tc["name"] == "direct_scene":
             raw_moods = args.get("moods")
             moods = [m for m in raw_moods if isinstance(m, str)] if isinstance(raw_moods, list) else []
+            moods = [match_folded(m, mood_ids) or m for m in moods]
             if unknown := [m for m in moods if m not in mood_ids]:
                 logger.info("direct_scene: dropped unknown moods %s", unknown)
                 moods = [m for m in moods if m in mood_ids]
@@ -220,13 +223,21 @@ async def director_pass(
     speaker_keys: str = "",
     resting: frozenset[str] = frozenset(),
     timing_entries: list[GenerationTimingRow] | None = None,
+    plan_only: bool = False,
+    directs_speaker: bool = False,
+    fragment_models: Mapping[str, FragmentModel] | None = None,
+    locked: frozenset[str] = frozenset(),
 ) -> AsyncIterator[Mapping[str, Any]]:
     """Yield reasoning deltas and a ``failure`` per failed call, then one done event with DirectorResult.
 
-    Speaker keys and decision guidance belong only in the trailing request, never cached schema properties.
+    Speaker keys and decision guidance belong only in the trailing request, never cached schema properties. *plan_only* asks
+    for the speaking plan and nothing else; *directs_speaker* directs one group speaker the exchange already planned, so the
+    plan is not asked for again. *locked* names fields that are not offered this turn although they do not rest: unlike
+    *resting*, it never withholds a mood that shares a field's id.
     """
+    unoffered = resting | locked
     active_moods = director["active_moods"]
-    mood_ids = {fragment["id"] for fragment in mood_fragments}
+    mood_ids = [fragment["id"] for fragment in mood_fragments]
     if attachments is None:
         attachments = []
 
@@ -235,6 +246,8 @@ async def director_pass(
     last_raw = ""
 
     tool_names = [n for n, on in enabled_tools.items() if on and n in DIRECTOR_LOOP_TOOL_NAMES]
+    if plan_only:
+        tool_names = [n for n in tool_names if n == "direct_scene"]
 
     if not tool_names:
         yield {"type": "done", "result": DirectorResult(active_moods=active_moods)}
@@ -243,6 +256,9 @@ async def director_pass(
     # The tools blob is resolved once into the shared base; the director reads it
     # rather than rebuilding it, so it cannot drift from the writer/editor blobs.
     tool_schemas = list(base.tools)
+    # The names this pass reads back, by stored id: the schema and the requests cite their wire forms, and the reader renames
+    # whatever spelling comes back to these.
+    field_names = [*(fragment["id"] for fragment in interactive_fragments), "moods", _SPEAKING_PLAN_FIELD]
 
     logger.info(
         "Director pass: tools included=%s",
@@ -268,8 +284,8 @@ async def director_pass(
         # Only the group driver widens direct_scene with a speaking plan, so its
         # presence in the schema is what says "this turn schedules speakers".
         scene_fields = tool_schema["function"]["parameters"]["properties"] if name == "direct_scene" and tool_schema else {}
-        plans_speakers = _SPEAKING_PLAN_FIELD in scene_fields
-        if name == "direct_scene" and per_fragment_on and (interactive_fragments or plans_speakers):
+        plans_speakers = _SPEAKING_PLAN_FIELD in scene_fields and not directs_speaker
+        if name == "direct_scene" and (plan_only or (per_fragment_on and (interactive_fragments or plans_speakers))):
             reasoning_params = reasoning_cfg(reasoning_on, reasoning_prefill)
             hyperparams = extract_hyperparams(settings, lane="agent")
 
@@ -277,15 +293,21 @@ async def director_pass(
             # ones. Moods are resolved last, in a call of their own, so they are picked to fit the scene already directed (the
             # moods step is shown the decided fields).
             decided: list[tuple[str, Any]] = []
-            stages = [
-                *(fragment for fragment in interactive_fragments if fragment["id"] not in resting),
-                *([SPEAKING_PLAN_STAGE] if plans_speakers else []),
-                None,
-            ]
+            plan_stage = [SPEAKING_PLAN_STAGE] if plans_speakers else []
+            stages = (
+                plan_stage
+                if plan_only
+                else [*(fragment for fragment in interactive_fragments if fragment["id"] not in unoffered), *plan_stage, None]
+            )
             for stage in stages:
                 if client.is_aborted:
                     break
                 target = stage["id"] if stage else "moods"
+                # A fragment that names a profile runs its own call there; moods and the speaking plan stay on the Agent lane.
+                own = fragment_models.get(target) if fragment_models and stage and stage is not SPEAKING_PLAN_STAGE else None
+                step_client, step_base, step_params = (
+                    (own.client, replace(base, model=own.model), own.hyperparams) if own else (client, base, hyperparams)
+                )
                 step_tail = build_director_scene_step_prompt(
                     user_message,
                     active_moods,
@@ -308,15 +330,15 @@ async def director_pass(
                 resp: CompletionMessage = {}
                 try:
                     async for event in timed_events(
-                        base.complete_into(
-                            client,
+                        step_base.complete_into(
+                            step_client,
                             resp,
                             label="director:direct_scene",
                             trailing=trailing,
                             tool_choice=require_tool("direct_scene")["choice"],
                             kv_tracker=kv_tracker,
                             json_schema=_step_schema(tool_schema, target, stage) if tool_schema else None,
-                            **hyperparams,
+                            **step_params,
                             **reasoning_params,
                         ),
                         timing_entries,
@@ -335,7 +357,7 @@ async def director_pass(
                     continue
                 last_raw = json.dumps(resp, default=str)
                 logger.info("Agent tool=direct_scene target=%s output:\n%s", target, last_raw)
-                parsed = parse_tool_calls(resp)
+                parsed = parse_tool_calls(resp, fields=field_names)
                 if not parsed:
                     logger.info("Agent tool=direct_scene target=%s: model skipped", target)
                     continue
@@ -361,11 +383,17 @@ async def director_pass(
         # The blob offers every defined fragment; the call is shown, narrowed to,
         # and credited with only the enabled ones that are not resting.
         live_schema = (
-            _live_direct_scene_schema(tool_schema, [f for f in interactive_fragments if f["id"] not in resting])
+            _live_direct_scene_schema(
+                tool_schema, [f for f in interactive_fragments if f["id"] not in unoffered], plans_speakers=plans_speakers
+            )
             if name == "direct_scene" and tool_schema
             else tool_schema
         )
         live_fields = set(live_schema["function"]["parameters"]["properties"]) if live_schema else set()
+        # Reply keys arrive renamed to stored ids; the schema's property names are their wire forms.
+        live_ids = {f["id"] for f in interactive_fragments if f["id"] not in unoffered} | live_fields.intersection(
+            ("moods", _SPEAKING_PLAN_FIELD)
+        )
         tool_tail = build_director_tool_prompt(
             name,
             user_message,
@@ -412,12 +440,12 @@ async def director_pass(
             continue
         last_raw = json.dumps(resp, default=str)
         logger.info("Agent tool=%s output:\n%s", name, last_raw)
-        if parsed := parse_tool_calls(resp):
+        if parsed := parse_tool_calls(resp, fields=field_names):
             # A value for a field the call was not offered live (disabled or
             # resting) is dropped from the record as well as from the result.
             for tc in parsed:
                 if tc.get("name") == "direct_scene" and live_schema:
-                    tc["arguments"] = {k: v for k, v in tc.get("arguments", {}).items() if k in live_fields}
+                    tc["arguments"] = {k: v for k, v in tc.get("arguments", {}).items() if k in live_ids}
             all_calls.extend(parsed)
             active_moods, new_extra = apply_tool_calls(parsed, active_moods, mood_ids)
             if new_extra:
@@ -486,6 +514,9 @@ async def director_stage(
     speaker_keys: str = "",
     director_decision_guidance: str = "",
     writer_decision_guidance: str = "",
+    plan_only: bool = False,
+    directs_speaker: bool = False,
+    naming: Macros | None = None,
 ) -> AsyncIterator[CoreTurnEvent]:
     """Prepare and run the Director, apply before-Writer state updates, then build injection and lorebook blocks. Stop skips
     remaining assembly.
@@ -499,79 +530,29 @@ async def director_stage(
 
     # The Director updates these one-value fields through direct_scene. As their updater it always sees their current value, in
     # the request's own lines; the injected block carries only what Inject sends it, less those same fields.
-    updating = [fragment for fragment in state_contract.director_values() if fragment.id not in resting]
+    # A value the Agent may not change is not offered for refilling: a protected one is the user's to change, and one hidden
+    # from the Director cannot be rewritten by a call that is not shown it. It rests for the turn like a fragment on cooldown:
+    # no call is made for it, and the Director reads it where Inject sends it.
+    fixed = frozenset(f.id for f in state_contract.director_values() if any(e.agent_locked for e in view.active(f.id)))
+    updating = [fragment for fragment in state_contract.director_values() if fragment.id not in resting | fixed]
     updating_ids = {fragment.id for fragment in updating}
     prior_values = {
-        fragment.id: value_text(view.active(fragment.id))
+        fragment.id: value_text(shown)
         for fragment in state_contract.director_values()
-        if view.active(fragment.id)
+        if (shown := [entry for entry in view.active(fragment.id) if not entry.hidden_director])
     }
+    turn_tags = settings.get("state_turn_tag") or "first"
     director_block = render_state_block(
-        [fragment for fragment in state_contract.to_director() if fragment.id not in updating_ids], view
+        [fragment for fragment in state_contract.to_director() if fragment.id not in updating_ids],
+        view,
+        reader="director",
+        tag=turn_tags,
     )
     director_block = macros.resolve_message(director_block) if director_block else ""
 
-    has_director_loop_tools = any(cfg.active_tools.get(n, False) for n in DIRECTOR_LOOP_TOOL_NAMES)
-    if cfg.agent_on and has_director_loop_tools:
-        yield {"event": "director_start"}
-        async for event in director_pass(
-            cfg.agent_lane.client,
-            cfg.agent_lane.base,
-            state.user_message,
-            settings,
-            director,
-            mood_fragments,
-            direct_scene_fragments,
-            cfg.active_tools,
-            attachments=attachments,
-            kv_tracker=kv_tracker,
-            reasoning_on=cfg.director_reasoning_on,
-            reasoning_prefill=cfg.director_reasoning_prefill,
-            lorebook_block=lorebook.block,
-            progressive_state=prior_values,
-            state_block=director_block,
-            # An empty block is a no-op.
-            decision_guidance=director_decision_guidance,
-            speaker_keys=speaker_keys,
-            resting=resting,
-            timing_entries=state.latency_breakdown,
-        ):
-            if event["type"] == "reasoning":
-                yield {"event": "reasoning", "data": {"pass": "director", "delta": state.add_reasoning("director", event)}}
-            elif event["type"] == "failure":
-                yield step_failure_warning(event["error"], "director", stage=STAGE_DIRECTOR)
-            elif event["type"] == "done":
-                result: DirectorResult = event["result"]
-                state.active_moods = result.active_moods
-                state.agent_raw = result.agent_raw
-                state.calls = result.calls
-                state.latency = result.latency
-                state.extra_fields = result.extra_fields
-
-    # Bail out if stop was clicked during the director pass: skip style injection, director_done, and the writer-lorebook
-    # computation, exactly as before. The orchestrator's own post-stage abort check then halts the pipeline before the writer.
-    # The writer and agent clients share one abort token, so checking either is equivalent.
-    if cfg.agent_lane.client.is_aborted:
-        return
-
-    # Disabled Direction has no turn moods to report or fire cooldowns for.
-    direct_scene_enabled = cfg.agent_on and bool(cfg.active_tools.get("direct_scene", False))
-    if not direct_scene_enabled:
-        state.active_moods = []
-
-    # Cooldowns are a volatile per-turn constraint: the schema remains stable, and anything the model returned for a resting
-    # fragment is rejected here. A resting state fragment keeps -- and still injects -- its saved value.
-    state.active_moods = [fragment_id for fragment_id in state.active_moods if fragment_id not in resting]
-    state.extra_fields = {fragment_id: value for fragment_id, value in state.extra_fields.items() if fragment_id not in resting}
-    # A one-value state field fires only when it actually changes, which the
-    # state changes below decide; an echoed or rejected value does not.
-    riding_ids = {fragment.id for fragment in state_contract.director_values()}
-    fired = [*state.active_moods, *(fid for fid in state.extra_fields if fid not in riding_ids)]
-    state.fragment_cooldowns = cooldown.advance(prior_cooldowns, fired, [*mood_fragments, *direct_scene_fragments])
-
     # Its own forced select_lorebook call, independent of direct_scene, so agentic lorebook works whether or not the Director's
     # scene-direction tool is enabled. Runs before director_done so its picks ride state.calls into the inspector/log.
-    if lorebook.agentic:
+    if lorebook.agentic and not directs_speaker:
         yield {"event": "step_start", "data": {"step": "lorebook"}}
         async for event in timed_events(
             lorebook_select_step(
@@ -599,6 +580,79 @@ async def director_stage(
                 state.selected_lorebook_entries = sel.selected
                 # Append to the turn's calls so the picks stay visible in the conversation log / inspector.
                 state.calls = [*state.calls, *sel.calls]
+
+    if cfg.agent_lane.client.is_aborted:
+        return
+    # A speaker's own run starts from the exchange's pick: the selection and the lore built from it arrive seeded.
+    if not directs_speaker:
+        state.writer_lorebook_block = lorebook.writer_block(state.selected_lorebook_entries, macros)
+
+    has_director_loop_tools = any(cfg.active_tools.get(n, False) for n in DIRECTOR_LOOP_TOOL_NAMES)
+    # The opening directs nothing: it asks for the plan, and only when the driver names who may be cast.
+    if cfg.agent_on and has_director_loop_tools and (speaker_keys or not plan_only):
+        yield {"event": "director_start"}
+        async for event in director_pass(
+            cfg.agent_lane.client,
+            cfg.agent_lane.base,
+            state.user_message,
+            settings,
+            director,
+            mood_fragments,
+            direct_scene_fragments,
+            cfg.active_tools,
+            attachments=attachments,
+            kv_tracker=kv_tracker,
+            reasoning_on=cfg.director_reasoning_on,
+            reasoning_prefill=cfg.director_reasoning_prefill,
+            lorebook_block=state.writer_lorebook_block,
+            progressive_state=prior_values,
+            state_block=director_block,
+            # An empty block is a no-op.
+            decision_guidance=director_decision_guidance,
+            speaker_keys=speaker_keys,
+            resting=resting,
+            locked=fixed,
+            timing_entries=state.latency_breakdown,
+            plan_only=plan_only,
+            directs_speaker=directs_speaker,
+            fragment_models=cfg.fragment_models,
+        ):
+            if event["type"] == "reasoning":
+                yield {"event": "reasoning", "data": {"pass": "director", "delta": state.add_reasoning("director", event)}}
+            elif event["type"] == "failure":
+                yield step_failure_warning(event["error"], "director", stage=STAGE_DIRECTOR)
+            elif event["type"] == "done":
+                result: DirectorResult = event["result"]
+                state.active_moods = result.active_moods
+                state.agent_raw = result.agent_raw
+                state.calls = [*state.calls, *result.calls]
+                state.latency = result.latency
+                state.extra_fields = result.extra_fields
+
+    # Bail out if stop was clicked during the director pass: skip style injection, director_done, and the writer-lorebook
+    # computation, exactly as before. The orchestrator's own post-stage abort check then halts the pipeline before the writer.
+    # The writer and agent clients share one abort token, so checking either is equivalent.
+    if cfg.agent_lane.client.is_aborted:
+        return
+
+    # The opening of an exchange whose speakers each run their own Director settles the pick and the plan and nothing else.
+    if plan_only:
+        return
+
+    # Disabled Direction has no turn moods to report or fire cooldowns for.
+    direct_scene_enabled = cfg.agent_on and bool(cfg.active_tools.get("direct_scene", False))
+    if not direct_scene_enabled:
+        state.active_moods = []
+
+    # Cooldowns are a volatile per-turn constraint: the schema remains stable, and anything the model returned for a resting
+    # fragment is rejected here. A resting state fragment keeps -- and still injects -- its saved value.
+    state.active_moods = [fragment_id for fragment_id in state.active_moods if fragment_id not in resting]
+    state.extra_fields = {fragment_id: value for fragment_id, value in state.extra_fields.items() if fragment_id not in resting}
+    # A one-value state field fires only when it actually changes, which the
+    # state changes below decide; an echoed or rejected value does not.
+    riding_ids = {fragment.id for fragment in state_contract.director_values()}
+    fired = [*state.active_moods, *(fid for fid in state.extra_fields if fid not in riding_ids)]
+    state.fragment_cooldowns = cooldown.advance(prior_cooldowns, fired, [*mood_fragments, *direct_scene_fragments])
 
     # Style injection
     # {{random}} in fragment text resolves against the per-conversation choice map (state.macro_choices, persisted with director
@@ -656,6 +710,8 @@ async def director_stage(
             fragments=before_writer,
             view=view,
             placement="before_writer",
+            fragment_models=cfg.fragment_models,
+            naming=naming,
             known_ids=offered_state_ids(cfg.agent_lane.base),
             scene_direction=state.scene_direction,
             decision_guidance=director_decision_guidance,
@@ -680,19 +736,29 @@ async def director_stage(
     # The Writer's state block rides its Scene Direction whenever a fragment injects into the Writer -- independent of
     # direct_scene and of whether updates are on -- and includes this turn's before-Writer changes, a changed one-value field
     # rendering as ``old -> new``.
-    writer_block = render_state_block(state_contract.to_writer(), view, prior=state.state_prior)
+    writer_block = render_state_block(state_contract.to_writer(), view, reader="writer", prior=state.state_prior, tag=turn_tags)
     state_text = macros.resolve_message(writer_block) if writer_block else ""
+    # Agent calls made after the reply are sent the Writer's message again; their copy leaves out what is hidden from the
+    # Director.
+    replay_block = render_state_block(
+        state_contract.to_writer(), view, reader="writer", prior=state.state_prior, tag=turn_tags, replay=True
+    )
 
-    def injection_block(scene_direction: str) -> str:
+    def injection_block(scene_direction: str, state_part: str = state_text) -> str:
         block = scene_direction
-        if writer_block:
-            block = (block + "\n\n" + state_text).strip()
+        if state_part:
+            block = (block + "\n\n" + state_part).strip()
         # Keep decision guidance even when the Director is disabled, and place it first.
         if writer_decision_guidance:
             block = (writer_decision_guidance + "\n\n" + block).strip()
         return block
 
     state.inj_block = injection_block(state.scene_direction)
+    state.inj_block_replay = (
+        injection_block(state.scene_direction, macros.resolve_message(replay_block) if replay_block else "")
+        if replay_block != writer_block
+        else None
+    )
     # The Inspector can hide the mood prompts, which the user picked and can already read. None when no mood prompt rendered.
     without_moods = injection_block(
         macros.resolve_message(compute_style_injection_block([], [], [], scene_fragments, direct_scene_enabled, scene_extra))
@@ -717,4 +783,3 @@ async def director_stage(
     # The writer's lorebook block, computed once from the per-turn bundle. In substring mode this reuses the keyword-scanned
     # block already built up front; in agentic mode it contains only the Director's selection. Constants are carried separately
     # by the system prefix or depth block.
-    state.writer_lorebook_block = lorebook.writer_block(state.selected_lorebook_entries, macros)

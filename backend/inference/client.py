@@ -13,6 +13,7 @@ import httpx
 from ..core.domain_types import AgentLane
 from ..core.llm_types import CompletionDone, CompletionEvent, CompletionMessage, ParsedToolCall, ReasoningReplay
 from ..core.settings import Settings
+from ..core.utils import match_folded
 from . import anthropic, endpoint_profiles, gpu_swap, prompt_cache, text_completion
 from . import reasoning_format as rf
 from .chat_stream import ChatStream, consume_openai
@@ -1374,7 +1375,25 @@ def _sanitize_args(obj: Any) -> Any:
     return obj
 
 
-def _make_tool_call(name: str, arguments: Any) -> ParsedToolCall:
+def _canonical_args(name: str, arguments: dict, fields: Sequence[str]) -> dict:
+    """Rename argument keys to the *fields* they denote under ``fold_key``.
+
+    A key the caller already reads is kept. Otherwise the first field with the same fold claims it, unless that field is also
+    present exactly or was already claimed by an earlier key: the exact spelling always wins, and two variants of one field
+    never overwrite each other.
+    """
+    out: dict = {}
+    for key, value in arguments.items():
+        target = match_folded(key, fields)
+        if target is None or target == key or target in arguments or target in out:
+            out[key] = value
+            continue
+        logger.info("Tool %s: argument %r read as %r", name, key, target)
+        out[target] = value
+    return out
+
+
+def _make_tool_call(name: str, arguments: Any, fields: Sequence[str] | None = None) -> ParsedToolCall:
     """Build a normalized tool-call dictionary."""
     raw = arguments if isinstance(arguments, str) else None
     if raw is not None:
@@ -1391,7 +1410,10 @@ def _make_tool_call(name: str, arguments: Any) -> ParsedToolCall:
             _preview(raw if raw is not None else repr(arguments)),
         )
         arguments = {}
-    return {"name": name, "arguments": _sanitize_args(arguments)}
+    clean: dict = _sanitize_args(arguments)
+    if fields:
+        clean = _canonical_args(name, clean, fields)
+    return {"name": name, "arguments": clean}
 
 
 class _DuplicateKey(ValueError):
@@ -1456,7 +1478,7 @@ def strict_tool_arguments(message: Mapping[str, Any], name: str) -> dict[str, An
     return None
 
 
-def parse_tool_calls(message: Mapping[str, Any]) -> list[ParsedToolCall]:
+def parse_tool_calls(message: Mapping[str, Any], fields: Sequence[str] | None = None) -> list[ParsedToolCall]:
     """Extract tool calls from a completion message.
 
     Tries, in order: the standard ``tool_calls`` array, Hermes-style ``<tool_call>...</tool_call>`` tags, Gemma 4 native
@@ -1468,7 +1490,7 @@ def parse_tool_calls(message: Mapping[str, Any]) -> list[ParsedToolCall]:
     if "tool_calls" in message and message["tool_calls"]:
         for tc in message["tool_calls"]:
             fn = tc.get("function", {})
-            tool_calls.append(_make_tool_call(fn.get("name", ""), fn.get("arguments", "{}")))
+            tool_calls.append(_make_tool_call(fn.get("name", ""), fn.get("arguments", "{}"), fields))
         return tool_calls
 
     # Fallback: try to parse JSON from content
@@ -1481,7 +1503,7 @@ def parse_tool_calls(message: Mapping[str, Any]) -> list[ParsedToolCall]:
         try:
             parsed = json.loads(match.group(1).strip())
             if isinstance(parsed, dict) and "name" in parsed:
-                tool_calls.append(_make_tool_call(parsed["name"], parsed.get("arguments", {})))
+                tool_calls.append(_make_tool_call(parsed["name"], parsed.get("arguments", {}), fields))
         except json.JSONDecodeError:
             pass
     if tool_calls:
@@ -1490,17 +1512,17 @@ def parse_tool_calls(message: Mapping[str, Any]) -> list[ParsedToolCall]:
     # Gemma 4 native <|tool_call>call:NAME{...}<tool_call|> tokens
     gemma_calls = parse_gemma_tool_calls(content)
     if gemma_calls:
-        return [_make_tool_call(c["name"], c["arguments"]) for c in gemma_calls]
+        return [_make_tool_call(c["name"], c["arguments"], fields) for c in gemma_calls]
 
     # Try to find JSON objects or arrays in the content
     for start_char, end_char in [("{", "}"), ("[", "]")]:
         parsed = _first_json(content, start_char, end_char)
         if isinstance(parsed, dict) and "name" in parsed:
-            tool_calls.append(_make_tool_call(parsed["name"], parsed.get("arguments", {})))
+            tool_calls.append(_make_tool_call(parsed["name"], parsed.get("arguments", {}), fields))
         elif isinstance(parsed, list):
             for item in parsed:
                 if isinstance(item, dict) and "name" in item:
-                    tool_calls.append(_make_tool_call(item["name"], item.get("arguments", {})))
+                    tool_calls.append(_make_tool_call(item["name"], item.get("arguments", {}), fields))
         if tool_calls:
             return tool_calls
 

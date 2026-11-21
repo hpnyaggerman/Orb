@@ -137,6 +137,7 @@ LAYERS = {
     "lorebooks.js": 5,
     "settings.js": 5,
     "settings_models.js": 5,
+    "settings_profiles.js": 4,
     "settings_personas.js": 5,
     "presets.js": 5,
     "state_panel.js": 5,

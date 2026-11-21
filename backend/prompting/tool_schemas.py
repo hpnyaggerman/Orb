@@ -26,14 +26,23 @@ _ACTIVE_LOREBOOK_PROPERTY = {
     "selected_lorebook_entries": {
         "type": "array",
         "items": {"type": "string"},
-        "description": ("Names of lorebook entries relevant to this scene. Leave empty if none apply."),
-    }
+        "description": "Names of every catalog entry that bears on this scene.",
+    },
 }
 
 _DIRECT_SCENE_DESCRIPTION = (
     "Call this to direct the scene. "
     "Be very specific and intentional with the direction. Aim to keep things fresh, may churn if need to."
 )
+
+
+def wire_field(fid: str) -> str:
+    """The name a fragment id takes on the wire: as a schema property and wherever prompt text cites it.
+
+    Lowercase with hyphens as underscores, the spelling models echo most reliably. A reply is renamed back to the stored id
+    (``core.match_folded``), so nothing ever has to invert this.
+    """
+    return fid.lower().replace("-", "_")
 
 
 def build_direct_scene_tool(interactive_fragments: Sequence[Mapping[str, Any]]) -> dict:
@@ -48,7 +57,7 @@ def build_direct_scene_tool(interactive_fragments: Sequence[Mapping[str, Any]]) 
     for df in interactive_fragments:
         if df.get("field_type") in ("post_processing", "decision"):
             continue
-        fid = df["id"]
+        fid = wire_field(df["id"])
         field_type = df["field_type"]
         if field_type == "array":
             prop = {"type": "array", "items": {"type": "string"}, "description": df["description"]}
@@ -72,8 +81,7 @@ def build_direct_scene_tool(interactive_fragments: Sequence[Mapping[str, Any]]) 
 
 
 _SELECT_LOREBOOK_DESCRIPTION = (
-    "Pick the lorebook entries relevant to the current scene from the catalog provided. "
-    "Activate the ones that genuinely apply; leave the selection empty if none do."
+    "Select every lorebook entry in the provided catalog that bears on the current scene or the next reply."
 )
 
 # The agentic-lorebook selection tool: a fixed, fragment-independent schema, so it
@@ -200,7 +208,7 @@ def _build_fragment_tool(name: str, description: str, fragments: Sequence[Mappin
     required: list[str] = []
 
     for df in fragments:
-        fid = df["id"]
+        fid = wire_field(df["id"])
         properties[fid] = {"type": "string", "description": df["description"]}
         if df.get("required"):
             required.append(fid)
@@ -253,9 +261,13 @@ def build_state_tool(state_fragments: Sequence[StateFragment]) -> dict:
     properties: dict = dict(deepcopy(_RETIRE_PROPERTY))
     for fragment in state_fragments:
         if fragment.mode == "entries":
-            properties[fragment.id] = {"type": "array", "items": {"type": "string"}, "description": fragment.description}
+            properties[wire_field(fragment.id)] = {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": fragment.description,
+            }
         else:
-            properties[fragment.id] = {"type": "string", "description": fragment.description}
+            properties[wire_field(fragment.id)] = {"type": "string", "description": fragment.description}
     return {
         "type": "function",
         "function": {

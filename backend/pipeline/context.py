@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any
+from typing import Any, cast
 
 from .. import database as db
 from ..core import (
@@ -14,10 +15,12 @@ from ..core import (
     ChatMessage,
     Macros,
     TurnCast,
+    extract_hyperparams,
     is_decision_row,
     parse_decision_definition,
 )
 from ..core.settings import Settings
+from ..core.utils import fold_key, folded_collisions
 from ..database.models import (
     ActiveLorebookEntryRow,
     CharacterCardRow,
@@ -57,8 +60,10 @@ from .events import PublicTurnEvent
 from .passes.judge import DecisionCandidate, InvalidDecision, JudgeConfig
 from .passes.state import StateContract
 from .predicates import agent_enabled, world_proposal_active
-from .state import BranchBaseline, LorebookTurn, WorldProposalTurn
+from .state import BranchBaseline, FragmentModel, LorebookTurn, WorldProposalTurn
 from .workflow_bridge import iterate_pre_pipeline_hooks
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,10 +102,28 @@ class PipelineContext:
     decision_candidates: tuple[DecisionCandidate, ...] = ()
     invalid_decisions: tuple[InvalidDecision, ...] = ()
     judge_config: JudgeConfig = field(default_factory=JudgeConfig)
+    fragment_models: Mapping[str, FragmentModel] = field(default_factory=dict)
     state_contract: StateContract = field(default_factory=StateContract)
     # Every defined fragment, enabled or not, for the shared tool schemas (see ``_defined_fragments``). None -- a context built
     # by hand -- offers exactly ``interactive_fragments``.
     defined_fragments: list[InteractiveFragmentRow] | None = None
+
+
+def _warn_folded_collisions(kind: str, fragments: Sequence[Mapping[str, Any]]) -> None:
+    """Flag stored ids the creation check would refuse: a pair made before it existed, or brought in by a preset.
+
+    The model is shown one wire name for both, and a reply spelled that way is read as the first of the pair; the exact
+    spelling of either still lands on its own fragment. Nothing is renamed on the user's behalf.
+    """
+    for first, later in folded_collisions(f["id"] for f in fragments):
+        logger.warning(
+            "%s fragments %r and %r differ only by case or separators; the model sees one name for both, "
+            "and a reply in that spelling is read as %r",
+            kind,
+            first,
+            later,
+            first,
+        )
 
 
 async def load_pipeline_context(conversation_id: str, *, abort_token: AbortToken | None = None) -> PipelineContext | None:
@@ -125,10 +148,14 @@ async def load_pipeline_context(conversation_id: str, *, abort_token: AbortToken
     # Card-embedded fragments merge into the global lists for this turn only
     # (the context is rebuilt per turn); on id collision the global wins.
     card_moods, card_interactive, card_fragment_sources = await db.cast_embedded_fragments(card, cast)
-    mood_fragments = db.merge_fragments_by_id([f for f in await db.get_mood_fragments() if f.get("enabled", True)], card_moods)
+    global_moods = [f for f in await db.get_mood_fragments() if f.get("enabled", True)]
+    global_interactive = await db.get_interactive_fragments()
+    _warn_folded_collisions("Mood", global_moods)
+    _warn_folded_collisions("Interactive", [row for row in global_interactive if row.get("enabled", True)])
+    mood_fragments = db.merge_fragments_by_id(global_moods, card_moods)
     if director and director.get("active_moods"):
         director["active_moods"] = enabled_moods(director["active_moods"], mood_fragments)
-    defined_fragments = _defined_fragments(await db.get_interactive_fragments(), card_interactive)
+    defined_fragments = _defined_fragments(global_interactive, card_interactive)
     # The enabled rows in blob order, so every pass lists its live fields in the order the shared schemas offer them. Card rows
     # are always enabled, so this is the enabled globals plus every card row whose id they do not claim.
     interactive_fragments = [row for row in defined_fragments if row.get("enabled", True)]
@@ -172,6 +199,7 @@ async def load_pipeline_context(conversation_id: str, *, abort_token: AbortToken
         decision_candidates=decision_candidates,
         invalid_decisions=invalid_decisions,
         judge_config=await resolve_judge_config(settings),
+        fragment_models=await _fragment_models(settings, interactive_fragments, abort_token),
         state_contract=StateContract.capture(settings, split_interactive_fragments(interactive_fragments)[2]),
         defined_fragments=defined_fragments,
     )
@@ -192,8 +220,8 @@ def _defined_fragments(
     disabled global yields its slot to the card row sharing its id -- the row the turn actually runs, since globals win only
     while enabled. The turn's enabled list is this list filtered, so every pass's live view keeps the blob's order.
     """
-    card_by_id = {row["id"]: row for row in card_rows}
-    rows = [row if row.get("enabled", True) or row["id"] not in card_by_id else card_by_id[row["id"]] for row in global_rows]
+    card_by_key = {fold_key(row["id"]): row for row in card_rows}
+    rows = [row if row.get("enabled", True) else card_by_key.get(fold_key(row["id"]), row) for row in global_rows]
     return db.merge_fragments_by_id(rows, card_rows)
 
 
@@ -213,6 +241,39 @@ def _decision_candidates(
             continue
         candidates.append(DecisionCandidate(definition=definition, card_id=card_id))
     return tuple(candidates), tuple(invalid)
+
+
+async def _fragment_models(
+    settings: Settings, fragments: Sequence[Mapping[str, Any]], abort_token: AbortToken
+) -> dict[str, FragmentModel]:
+    """The model each fragment that names a profile runs its own call on, by fragment id.
+
+    Only individual fragment processing gives a fragment a call of its own. A profile is resolved once however many fragments
+    name it; one that holds no Agent model settings is skipped, and its fragments run on the Agent lane.
+    """
+    if not (agent_enabled(settings) and settings.get("director_individual_fragments")):
+        return {}
+    by_endpoint: dict[int, FragmentModel | None] = {}
+    models: dict[str, FragmentModel] = {}
+    for fragment in fragments:
+        endpoint_id = fragment.get("profile_endpoint_id")
+        if not endpoint_id:
+            continue
+        if endpoint_id not in by_endpoint:
+            overlay = await db.get_agent_lane_overlay(endpoint_id)
+            if overlay.get("agent_model_name"):
+                merged = cast(Settings, {**settings, **overlay})
+                by_endpoint[endpoint_id] = FragmentModel(
+                    client=agent_client_from_settings(merged, abort_token=abort_token),
+                    model=overlay["agent_model_name"],
+                    hyperparams=extract_hyperparams(merged, lane="agent"),
+                )
+            else:
+                logger.info("Profile %s has no Agent model; fragment %s runs on the Agent lane", endpoint_id, fragment["id"])
+                by_endpoint[endpoint_id] = None
+        if (own := by_endpoint[endpoint_id]) is not None:
+            models[fragment["id"]] = own
+    return models
 
 
 async def resolve_judge_config(settings: Settings) -> JudgeConfig:
@@ -345,6 +406,7 @@ def build_lorebook_turn(
         # Rolled once here, so the writer and the editor replaying its content
         # agree on the dice (and a stopped/retried pass never re-rolls mid-turn).
         depth_block=compute_depth_lorebook_block(entries, macros),
+        messages=messages,
     )
 
 
@@ -395,7 +457,7 @@ async def prepare_turn(
     # all passes get byte-identical tool blobs (KV cache Invariants 3 & 5).
     overrides, enabled_tools_pre_merge = build_writer_tools_blob(
         settings,
-        ctx.defined_fragments if ctx.defined_fragments is not None else ctx.interactive_fragments,
+        ctx.interactive_fragments,
         enabled_tools_pre_merge,
         # Offered on the setting, not on this turn's entries, so adding the first pickable entry leaves the blob alone.
         agentic_lorebook=agent_enabled(settings) and bool(settings.get("agentic_lorebook_enabled", 0)),

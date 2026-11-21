@@ -8,7 +8,7 @@ from ..models import EndpointRow, ModelConfigRow
 
 # The EndpointRow projection. Spelled once so every read of the table returns the
 # same columns -- `SELECT *` would leak future columns into the row contract.
-_ENDPOINT_COLS = "id, url, api_key, active_model_config_id, agent_active_model_config_id, completion_mode, proxy, kind"
+_ENDPOINT_COLS = "id, url, api_key, active_model_config_id, agent_active_model_config_id, completion_mode, proxy, kind, name"
 
 
 async def _endpoint_on(db, endpoint_id: int) -> EndpointRow | None:
@@ -61,6 +61,40 @@ async def create_endpoint(url: str, api_key: str = "", kind: EndpointKind = "cha
         return created
 
 
+_CONFIG_COPY_COLS = (
+    "model_name, system_prompt, temperature, min_p, top_k, top_p, repetition_penalty, max_tokens, role, "
+    "reasoning_effort, reasoning_effort_param, reasoning_effort_value, extra_headers, extra_body"
+)
+
+
+async def copy_endpoint(endpoint_id: int, name: str) -> EndpointRow | None:
+    """Create a chat endpoint named *name* with another's connection and the model settings its two lanes use.
+
+    A lane the source holds no settings for has none on the copy. None when the source is missing or is not a chat endpoint.
+    """
+    async with get_db() as db:
+        source = await _endpoint_on(db, endpoint_id)
+        if source is None or source["kind"] != "chat":
+            return None
+        cur = await db.execute(
+            "INSERT INTO endpoints (url, api_key, completion_mode, proxy, kind, name) VALUES (?, ?, ?, ?, 'chat', ?)",
+            (source["url"], source["api_key"], source["completion_mode"], source["proxy"], name),
+        )
+        new_id = cur.lastrowid
+        for column, role in (("active_model_config_id", "writer"), ("agent_active_model_config_id", "agent")):
+            if not source[column]:
+                continue
+            copied = await db.execute(
+                f"INSERT INTO model_configs (endpoint_id, {_CONFIG_COPY_COLS}) SELECT ?, {_CONFIG_COPY_COLS} "  # nosec B608
+                "FROM model_configs WHERE id = ? AND endpoint_id = ? AND role = ?",
+                (new_id, source[column], endpoint_id, role),
+            )
+            if copied.rowcount:
+                await db.execute(f"UPDATE endpoints SET {column} = ? WHERE id = ?", (copied.lastrowid, new_id))  # nosec B608
+        await db.commit()
+        return await _endpoint_on(db, new_id)
+
+
 async def update_endpoint(endpoint_id: int, data: dict) -> EndpointRow | None:
     async with immediate_tx() as db:
         if await _endpoint_on(db, endpoint_id) is None:
@@ -74,7 +108,15 @@ async def update_endpoint(endpoint_id: int, data: dict) -> EndpointRow | None:
                 )
                 if not rows:
                     raise ValueError(f"{field} must select a {role} model config belonging to this endpoint")
-        allowed = ["url", "api_key", "active_model_config_id", "agent_active_model_config_id", "completion_mode", "proxy"]
+        allowed = [
+            "url",
+            "api_key",
+            "active_model_config_id",
+            "agent_active_model_config_id",
+            "completion_mode",
+            "proxy",
+            "name",
+        ]
         sets, vals = build_set_clause(allowed, data)
         if sets:
             vals.append(endpoint_id)

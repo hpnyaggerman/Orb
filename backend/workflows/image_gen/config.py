@@ -174,7 +174,7 @@ CONFIG_DEFAULTS = {
         # One entry per cloud connection, keyed by provider id. One representative entry ships so the preset-schema coverage
         # walker can see the `api_key` leaf under the map level; it is inert and the panel does not list it until it holds
         # something.
-        "providers": {"xai": {"api_key": "", "base_url": ""}},
+        "providers": {"xai": {"api_key": "", "base_url": "", "proxy": ""}},
     },
 }
 
@@ -523,6 +523,20 @@ def _cloud_base_url(value: Any) -> str:
     return url.rstrip("/")
 
 
+PROXY_SCHEMES = ("http", "https", "socks5", "socks5h")
+
+
+def _proxy_url(value: Any) -> str:
+    """A proxy for this connection's requests, or "" for a direct connection."""
+    url = _text(value, 2_048)
+    if not url:
+        return ""
+    parsed = urlsplit(url)
+    if parsed.scheme.lower() not in PROXY_SCHEMES or not parsed.hostname:
+        return ""
+    return url
+
+
 def _cloud_provider_entry(raw: Any) -> dict:
     """Normalize a cloud connection to api_url/api_key.
 
@@ -530,7 +544,11 @@ def _cloud_provider_entry(raw: Any) -> dict:
     legacy fields before this discards them on the next write.
     """
     raw = raw if isinstance(raw, Mapping) else {}
-    return {"api_key": _text(raw.get("api_key"), 2_048), "base_url": _cloud_base_url(raw.get("base_url"))}
+    return {
+        "api_key": _text(raw.get("api_key"), 2_048),
+        "base_url": _cloud_base_url(raw.get("base_url")),
+        "proxy": _proxy_url(raw.get("proxy")),
+    }
 
 
 def _cloud(raw: Any, provider_override: str = "") -> dict:

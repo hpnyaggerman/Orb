@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .. import database as db
-from ..core import card_description, resolve_inline
+from ..core import card_description, fold_events, resolve_inline
 from ..core.settings import Settings
 from ..inference import AbortToken, CachedBase, DecisionCancelled, KVCacheTracker, TextCallRecord
 from ..inference.gpu_swap import turn_hold
@@ -31,9 +31,9 @@ from .passes.judge import (
     stored_evaluations,
 )
 from .passes.writer import continue_pass, raw_continue_pass
-from .persistence import consume_pipeline, conversation_log_writer
+from .persistence import ResultCallback, consume_pipeline, conversation_log_writer
 from .predicates import agent_enabled
-from .state import SheetUpdateTurn, empty_state_report
+from .state import BranchBaseline, SheetUpdateTurn, TurnState, empty_state_report
 from .tools import DIRECTOR_LOOP_TOOL_NAMES
 
 logger = logging.getLogger(__name__)
@@ -441,6 +441,7 @@ async def _generate_reply(
         judge=opened.judge,
         state_contract=ctx.state_contract,
         judge_config=ctx.judge_config,
+        fragment_models=ctx.fragment_models,
     )
     async for event in consume_pipeline(
         pipeline,
@@ -452,6 +453,29 @@ async def _generate_reply(
         world_source_user_msg_id=user_msg_id,
     ):
         yield event
+
+
+def _keep_result(log_writer: ResultCallback, kept: list[TurnState]) -> ResultCallback:
+    """Wrap a conversation-log callback so the saved turn state is also kept for the driver."""
+
+    async def _on_result(res: TurnState, asst_id: int | None) -> None:
+        kept.append(res)
+        await log_writer(res, asst_id)
+
+    return _on_result
+
+
+def _advance_baseline(director: BranchBaseline, saved: TurnState, message_id: int) -> None:
+    """Move the baseline the next speaker opens from past the reply just saved as *message_id*.
+
+    The saved result carries the reply's state changes but not the state they produced, so the state is advanced by folding
+    those changes on, anchored on the reply as a fold of the stored branch would read them.
+    """
+    director["active_moods"] = list(saved.active_moods)
+    director["macro_choices"] = dict(saved.macro_choices)
+    director["fragment_cooldowns"] = dict(saved.fragment_cooldowns)
+    changes = [{**event, "message_id": message_id} for event in saved.state_events]
+    director["fragment_state"] = fold_events(changes, director.get("fragment_state"))
 
 
 async def _generate_group_exchange(
@@ -522,10 +546,16 @@ async def _generate_group_exchange(
         prefix=setup.prefix,
         phrase_bank=ctx.phrase_bank,
         schema_overrides=setup.schema_overrides,
+        fragment_models=ctx.fragment_models,
     )
     shared = open_turn_state(ctx.director, setup.macros.resolve_message(user_message))
     if opened.judge is not None:
         opened.judge.apply_to(shared)
+    # With individual speakers on, the shared stage only opens the exchange (lorebook pick, speaking plan) and every speaker
+    # runs its own Director inside its pipeline.
+    individual = bool(settings.get("director_individual_speakers"))
+    # A pin and round-robin already name their speaker, and that speaker's own Director run directs it.
+    plans = not individual or (not pinned_speaker_id and ctx.conv.get("group_turn_mode") == "director")
 
     # One Director stage for the whole exchange, including its before-Writer state changes: they ride the exchange's first
     # reply, the row `consume_pipeline` anchors them to, and every speaker writes with the resulting state.
@@ -544,7 +574,8 @@ async def _generate_group_exchange(
         # The castable roster rides the Director's request, not the shared tool blob: mute is otherwise prefix-neutral, and a
         # schema that named the cast turned every mute toggle into a full re-prefill (kv-cache.md, Invariant 3). Same list the
         # plan is validated against below, so the request cannot advertise a key `parse_speaking_plan` would then reject.
-        speaker_keys=", ".join(str(member["speaker_key"]) for member in eligible),
+        speaker_keys=", ".join(str(member["speaker_key"]) for member in eligible) if plans else "",
+        plan_only=individual,
     ):
         yield ev
     if ctx.client.is_aborted:
@@ -681,21 +712,23 @@ async def _generate_group_exchange(
             speaker=speaker,
             speaker_cue=speaker_cue,
             context_mode=ctx.cast.context_mode,
-            run_director=False,
+            run_director=individual,
             director_seed=shared,
             run_exchange_final=is_final,
             state_contract=ctx.state_contract,
             judge_config=ctx.judge_config,
+            fragment_models=ctx.fragment_models,
         )
         persisted_id: int | None = None
         persisted_content = ""
+        kept: list[TurnState] = []
         async for event in consume_pipeline(
             pipeline,
             conversation_id,
             settings,
             current_parent,
             turn_index,
-            extra_on_result=conversation_log_writer(conversation_id, turn_index),
+            extra_on_result=_keep_result(conversation_log_writer(conversation_id, turn_index), kept),
             speaker_member_id=speaker.member_id,
             exchange_id=exchange_id,
             speaker_name=speaker.name,
@@ -727,6 +760,8 @@ async def _generate_group_exchange(
             }
         )
         current_parent = persisted_id
+        if individual and kept:
+            _advance_baseline(ctx.director, kept[-1], persisted_id)
     yield {"event": "done"}
 
 

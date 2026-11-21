@@ -4,6 +4,7 @@ import { decisionConfig, loadDecisionConfig, setDecisionConfig } from "./decisio
 import { CLOSE_ICON } from "./icons.js";
 import { showConfirmModal } from "./modal.js";
 import { filterModelChoices, mergeModelChoices } from "./model_catalog.js";
+import { askProfileName, profileLabel, profilePickerHtml } from "./settings_profiles.js";
 import { applySettings, loadSettingsRow, saveSettings } from "./settings_store.js";
 import { notify, S } from "./state.js";
 import { $, esc, escAttr, toast } from "./utils.js";
@@ -25,10 +26,8 @@ const MODEL_HYPERPARAM_KEYS = [
   "extra_body",
 ];
 
-const STANDARD_REASONING_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh"];
+const STANDARD_REASONING_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const CLAUDE_CODE_ENDPOINT = "claude-code://local";
-
-const REASONING_LEVEL_HINTS = [{ url: "nano-gpt.com", model: "glm", levels: ["max"] }];
 
 const SETTING_FIELDS = [
   { k: "endpoint_url", l: "Endpoint URL", t: "text" },
@@ -239,6 +238,7 @@ export function renderEndpoints() {
   const claudeCodeWriterSelected = S.settings.endpoint_url === CLAUDE_CODE_ENDPOINT;
 
   $("endpoints-form").innerHTML = `
+    ${profilePickerHtml("writer", "Profile", S.endpoints, S.activeEndpointId)}
     ${renderForm(SETTING_FIELDS, false)}
     ${
       claudeCodeWriterSelected
@@ -267,6 +267,7 @@ export function renderEndpoints() {
         <div class="tool-card-desc">Use the same endpoint and model for Agent passes as the Writer.</div>
       </div>
       <div id="agent-fields"${agentHidden}>
+        ${profilePickerHtml("agent", "Agent profile", S.endpoints, S.agentEndpointId)}
         ${renderForm(AGENT_SETTING_FIELDS, true)}
       </div>
     </div>
@@ -289,6 +290,13 @@ export function renderEndpoints() {
 
 function _endpointById(id) {
   return id == null ? undefined : S.endpoints.find((e) => e.id === id);
+}
+
+// The model settings a lane uses on its profile: the config the endpoint row points at, else the profile's first config of
+// the lane's role, which is what the form shows for it.
+function _laneConfig(ctx) {
+  const endpoint = _endpointById(S[ctx.endpointIdKey]);
+  return S[ctx.configsKey].find((m) => m.id === endpoint?.[ctx.activeConfigDbField]) || S[ctx.configsKey][0];
 }
 
 function _savedKeyAttrs(endpoint) {
@@ -512,27 +520,13 @@ export async function loadJudgeConfig() {
   if (await loadDecisionConfig()) _repaintJudgeLane();
 }
 
-function _reasoningLevelExtras(prefix) {
-  const url = (document.querySelector(`[data-key="${prefix}endpoint_url"]`)?.value || "").toLowerCase();
-  const model = (document.querySelector(`[data-key="${prefix}model_name"]`)?.value || "").toLowerCase();
-  const extras = [];
-  for (const h of REASONING_LEVEL_HINTS) {
-    if (!url.includes(h.url)) continue;
-    if (h.model && !model.includes(h.model)) continue;
-    for (const lvl of h.levels) {
-      if (!extras.includes(lvl) && !STANDARD_REASONING_LEVELS.includes(lvl)) extras.push(lvl);
-    }
-  }
-  return extras;
-}
-
 function updateReasoningEffortFields() {
   for (const prefix of ["", "agent_"]) {
     const sel = document.querySelector(`[data-key="${prefix}reasoning_effort"]`);
     if (!sel) continue;
     const save = prefix ? saveAgentSetting : saveSetting;
     const desired = sel.dataset.desired ?? sel.value ?? "";
-    const levels = [...STANDARD_REASONING_LEVELS, ..._reasoningLevelExtras(prefix)];
+    const levels = [...STANDARD_REASONING_LEVELS];
     if (desired && desired !== "custom" && !levels.includes(desired)) levels.push(desired);
     sel.innerHTML = [
       `<option value="">Provider default</option>`,
@@ -605,7 +599,7 @@ function _invalidateAvailableModels(endpointId) {
 
 function _modelChoices(ctx) {
   const endpointId = S[ctx.endpointIdKey];
-  return mergeModelChoices(S[ctx.configsKey], _availableModels.get(endpointId));
+  return mergeModelChoices([], _availableModels.get(endpointId));
 }
 
 async function _loadAvailableModels(ctx) {
@@ -646,7 +640,7 @@ function initComboboxes() {
     fn();
   });
   _comboboxCleanups = [];
-  const choices = () => S.endpoints.map((e) => ({ value: e.url, id: e.id, type: "endpoint" }));
+  const choices = () => [...new Set(S.endpoints.map((e) => e.url))].map((url) => ({ value: url, type: "endpoint" }));
   const epRoot = document.querySelector('[data-combobox="endpoint_url"]');
   if (epRoot) initCombobox(epRoot, choices);
   const mdRoot = document.querySelector('[data-combobox="model_name"]');
@@ -675,85 +669,22 @@ function initComboboxes() {
     });
 }
 
-// *lane* is which list the row was offered from: "writer", "agent" or "judge".
-function _deleteComboboxItem(type, id, lane = "writer") {
-  const isAgent = lane === "agent";
-  const typeName = type === "endpoint" ? "endpoint" : "model configuration";
+// The Judge lane's URL dropdown is the one list whose rows still name a record; a lane's profiles are deleted in its picker.
+function _deleteComboboxItem(id) {
   showConfirmModal(
     {
-      title: `Delete ${typeName}`,
-      message: `Delete this ${typeName}? This cannot be undone.`,
+      title: "Delete endpoint",
+      message: "Delete this endpoint? This cannot be undone.",
       confirmText: "Delete",
     },
     async () => {
       try {
-        let wasActive = false;
-        if (type === "endpoint" && lane === "judge") {
-          await api.del(`/endpoints/${id}`);
-          const index = S.judgeEndpoints.findIndex((e) => e.id === id);
-          if (index > -1) S.judgeEndpoints.splice(index, 1);
-          // Clear the stored selection before the next turn resolves it.
-          if (decisionConfig()?.decision_endpoint_id === id) await _saveDecisionConfig({ decision_endpoint_id: null });
-          _repaintJudgeLane();
-          toast("Deleted");
-          return;
-        }
-        if (type === "endpoint") {
-          await api.del(`/endpoints/${id}`);
-          _invalidateAvailableModels(id);
-          const index = S.endpoints.findIndex((e) => e.id === id);
-          if (index > -1) S.endpoints.splice(index, 1);
-          if (isAgent) {
-            if (S.agentEndpointId === id) {
-              S.agentEndpointId = null;
-              S.agentModelConfigId = null;
-              S.agentModelConfigs = [];
-              wasActive = true;
-            }
-          } else {
-            if (S.activeEndpointId === id) {
-              S.activeEndpointId = null;
-              S.activeModelConfigId = null;
-              S.modelConfigs = [];
-              wasActive = true;
-            }
-          }
-        } else if (type === "model") {
-          await api.del(`/models/${id}`);
-          if (isAgent) {
-            const index = S.agentModelConfigs.findIndex((m) => m.id === id);
-            if (index > -1) S.agentModelConfigs.splice(index, 1);
-            if (S.agentModelConfigId === id) {
-              S.agentModelConfigId = null;
-              wasActive = true;
-            }
-          } else {
-            const index = S.modelConfigs.findIndex((m) => m.id === id);
-            if (index > -1) S.modelConfigs.splice(index, 1);
-            if (S.activeModelConfigId === id) {
-              S.activeModelConfigId = null;
-              wasActive = true;
-            }
-          }
-        }
-
-        if (wasActive) {
-          let inputSelector;
-          if (isAgent) {
-            inputSelector = type === "endpoint" ? '[data-key="agent_endpoint_url"]' : '[data-key="agent_model_name"]';
-          } else {
-            inputSelector = type === "endpoint" ? '[data-key="endpoint_url"]' : '[data-key="model_name"]';
-          }
-          const input = document.querySelector(inputSelector);
-          if (input) {
-            input.value = "";
-            input.dispatchEvent(new Event("change", { bubbles: true }));
-          }
-        }
-
-        initComboboxes();
-        populateEndpointDatalist();
-        populateModelDatalist();
+        await api.del(`/endpoints/${id}`);
+        const index = S.judgeEndpoints.findIndex((e) => e.id === id);
+        if (index > -1) S.judgeEndpoints.splice(index, 1);
+        // Clear the stored selection before the next turn resolves it.
+        if (decisionConfig()?.decision_endpoint_id === id) await _saveDecisionConfig({ decision_endpoint_id: null });
+        _repaintJudgeLane();
         toast("Deleted");
       } catch (e) {
         toast(`Failed to delete: ${e.message}`, true);
@@ -855,7 +786,6 @@ function initCombobox(rootEl, getItems, { lane = "writer", searchable = false, l
     input.value = val;
     searchQuery = "";
     closeDropdown();
-    await onHybridInput(input);
     input.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
@@ -1123,19 +1053,15 @@ function _fillEndpointFields(ctx) {
 
 async function _syncEndpointRecord(ctx, url) {
   const keyEl = document.querySelector(`[data-key="${ctx.apiKeyField}"]`);
-  const existing = S.endpoints.find((e) => e.url === url);
-  if (existing) {
-    S[ctx.endpointIdKey] = existing.id;
-    const apiKey = url === CLAUDE_CODE_ENDPOINT ? undefined : await _keyToStore(keyEl, existing);
-    if (apiKey !== undefined) {
-      Object.assign(existing, await api.put(`/endpoints/${existing.id}`, { api_key: apiKey }));
-      _invalidateAvailableModels(existing.id);
-    }
-    await saveSettings({ [ctx.settingsEndpointField]: existing.id });
-    if (!S[ctx.configsKey].length || S[ctx.configsKey][0]?.endpoint_id !== existing.id) {
-      await _loadConfigs(ctx, existing.id);
-    }
-    _showSavedKey(keyEl, existing);
+  const selected = _endpointById(S[ctx.endpointIdKey]);
+  if (selected) {
+    // The URL field edits the lane's profile in place; it neither finds nor creates another one.
+    const patch = { url };
+    const apiKey = url === CLAUDE_CODE_ENDPOINT ? undefined : await _keyToStore(keyEl, selected);
+    if (apiKey !== undefined) patch.api_key = apiKey;
+    Object.assign(selected, await api.put(`/endpoints/${selected.id}`, patch));
+    _invalidateAvailableModels(selected.id);
+    _showSavedKey(keyEl, selected);
   } else if (url) {
     const apiKey = url === CLAUDE_CODE_ENDPOINT ? "" : await _keyToStore(keyEl, null);
     const ep = await api.post("/endpoints", { url, api_key: apiKey });
@@ -1151,20 +1077,21 @@ async function _syncEndpointRecord(ctx, url) {
 
 async function _syncModelConfigRecord(ctx, modelName, hyperparams) {
   if (!S[ctx.endpointIdKey] || !modelName) return;
-  const existing = S[ctx.configsKey].find((m) => m.model_name === modelName);
+  const endpoint = _endpointById(S[ctx.endpointIdKey]);
+  // The lane's config on its profile is edited in place; one is created only when the profile has none for the lane.
+  const existing = _laneConfig(ctx);
   const p = ctx.hyperparamPrefix;
   if (existing) {
     S[ctx.configIdKey] = existing.id;
-    const update = {};
+    const update = { model_name: modelName };
     ctx.hyperparamKeys.forEach((k) => {
       const base = p ? k.replace(p, "") : k;
       if (hyperparams[k] !== undefined) update[base] = hyperparams[k];
     });
-    if (Object.keys(update).length) {
-      await api.put(`/models/${existing.id}`, update);
-      Object.assign(existing, update);
-    }
+    await api.put(`/models/${existing.id}`, update);
+    Object.assign(existing, update);
     await api.put(`/endpoints/${S[ctx.endpointIdKey]}`, { [ctx.activeConfigDbField]: existing.id });
+    if (endpoint) endpoint[ctx.activeConfigDbField] = existing.id;
   } else {
     // Undefined means the form did not supply the field; null means the user
     // cleared it and wants the provider default (omit the request parameter).
@@ -1191,6 +1118,7 @@ async function _syncModelConfigRecord(ctx, modelName, hyperparams) {
     S[ctx.configsKey].push(mc);
     S[ctx.configIdKey] = mc.id;
     await api.put(`/endpoints/${S[ctx.endpointIdKey]}`, { [ctx.activeConfigDbField]: mc.id });
+    if (endpoint) endpoint[ctx.activeConfigDbField] = mc.id;
     if (ctx.role === "writer") populateModelDatalist();
     initComboboxes();
   }
@@ -1275,57 +1203,13 @@ async function _doSaveEndpointSetting(ctx, el) {
     renderEndpoints();
     _fillEndpointFields(WRITER_CTX);
     _fillEndpointFields(AGENT_CTX);
-  }
-  updateAgentModelWarning();
-  updateEndpointsLabel();
-  notify("endpoints");
-}
-
-async function _onHybridInputCtx(ctx, el) {
-  const key = el.dataset.key;
-  if (key === ctx.urlField) {
-    const match = S.endpoints.find((e) => e.url === el.value);
-    if (!match) return;
-    S[ctx.endpointIdKey] = match.id;
-    try {
-      const ep = await api.get(`/endpoints/${match.id}`);
-      Object.assign(match, ep);
-    } catch (e) {
-      console.error("Failed to fetch endpoint:", e);
-    }
-    _showSavedKey(document.querySelector(`[data-key="${ctx.apiKeyField}"]`), match);
-    const cmEl = document.querySelector(`[data-key="${ctx.completionModeField}"]`);
-    if (cmEl) cmEl.value = match.completion_mode || "chat";
-    const pxEl = document.querySelector(`[data-key="${ctx.proxyField}"]`);
-    if (pxEl) pxEl.value = match.proxy || "";
-    await _loadConfigs(ctx, match.id);
-    const modelEl = document.querySelector(`[data-key="${ctx.modelField}"]`);
-    if (!modelEl || !S[ctx.configsKey].length) return;
-    const activeModel = S[ctx.configsKey].find((m) => m.id === match[ctx.activeConfigDbField]) || S[ctx.configsKey][0];
-    modelEl.value = activeModel.model_name;
-    _fillConfigFields(ctx, activeModel);
-    S[ctx.configIdKey] = activeModel.id;
-    try {
-      await api.put(`/endpoints/${match.id}`, { [ctx.activeConfigDbField]: activeModel.id });
-    } catch (e) {
-      console.error("Failed to save active model config:", e);
-    }
-  } else if (key === ctx.modelField) {
-    if (S[ctx.endpointIdKey]) {
-      try {
-        await _loadConfigs(ctx, S[ctx.endpointIdKey]);
-      } catch (e) {
-        console.error("Failed to refresh model configs:", e);
-      }
-    }
-    const match = S[ctx.configsKey].find((m) => m.model_name === el.value);
-    if (!match) return;
-    _fillConfigFields(ctx, match);
-    S[ctx.configIdKey] = match.id;
-    try {
-      await api.put(`/endpoints/${S[ctx.endpointIdKey]}`, { [ctx.activeConfigDbField]: match.id });
-    } catch (e) {
-      console.error("Failed to save active model config:", e);
+  } else if ([ctx.urlField, ctx.apiKeyField, ctx.completionModeField, ctx.proxyField].includes(key)) {
+    // Both lanes may be on one profile: the other lane's form shows the same connection.
+    const other = ctx === WRITER_CTX ? AGENT_CTX : WRITER_CTX;
+    const row = _endpointById(S[ctx.endpointIdKey]);
+    if (row && S[other.endpointIdKey] === row.id) {
+      Object.assign(row, await api.get(`/endpoints/${row.id}`));
+      _fillEndpointFields(other);
     }
   }
   updateAgentModelWarning();
@@ -1357,13 +1241,96 @@ async function saveAgentSetting(el) {
   await _saveEndpointSetting(AGENT_CTX, el);
 }
 
-async function onHybridInput(el) {
-  const key = el.dataset.key;
-  if (key === WRITER_CTX.urlField || key === WRITER_CTX.modelField) {
-    await _onHybridInputCtx(WRITER_CTX, el);
-  } else if (key === AGENT_CTX.urlField || key === AGENT_CTX.modelField) {
-    await _onHybridInputCtx(AGENT_CTX, el);
+// -- Profiles -----------------------------------------------------------------
+// A lane runs on a profile, a named chat endpoint. Selecting one stores it for the lane and redraws the form from the
+// settings row the server resolves for it, so a lane without model settings on that profile shows none.
+
+function _laneCtx(lane) {
+  return lane === "agent" ? AGENT_CTX : WRITER_CTX;
+}
+
+async function _selectProfile(ctx, endpointId) {
+  S[ctx.endpointIdKey] = endpointId;
+  await saveSettings({ [ctx.settingsEndpointField]: endpointId });
+  await _loadConfigs(ctx, endpointId);
+  const endpoint = _endpointById(endpointId);
+  const config = _laneConfig(ctx);
+  S[ctx.configIdKey] = config?.id ?? null;
+  if (config && endpoint && endpoint[ctx.activeConfigDbField] !== config.id) {
+    Object.assign(endpoint, await api.put(`/endpoints/${endpointId}`, { [ctx.activeConfigDbField]: config.id }));
   }
+  await loadSettingsRow();
+  renderEndpoints();
+  // The settings row names a lane's URL only together with its model, so the connection fields come from the endpoint row.
+  _fillEndpointFields(WRITER_CTX);
+  _fillEndpointFields(AGENT_CTX);
+  notify("endpoints");
+}
+
+function _newProfile(ctx) {
+  const source = _endpointById(S[ctx.endpointIdKey]);
+  if (!source) return;
+  askProfileName(
+    { title: "New Profile", hint: `starts as a copy of ${profileLabel(source)}`, confirmText: "Create" },
+    async (name) => {
+      try {
+        const created = await api.post(`/endpoints/${source.id}/copy`, { name });
+        S.endpoints.push(created);
+        await _selectProfile(ctx, created.id);
+        toast("Profile created");
+      } catch (e) {
+        toast(`Failed to create profile: ${e.message}`, true);
+      }
+    },
+  );
+}
+
+function _renameProfile(ctx) {
+  const profile = _endpointById(S[ctx.endpointIdKey]);
+  if (!profile) return;
+  askProfileName({ title: "Rename Profile", value: profileLabel(profile), confirmText: "Rename" }, async (name) => {
+    try {
+      Object.assign(profile, await api.put(`/endpoints/${profile.id}`, { name }));
+      renderEndpoints();
+      notify("endpoints");
+      toast("Profile renamed");
+    } catch (e) {
+      toast(`Failed to rename profile: ${e.message}`, true);
+    }
+  });
+}
+
+function _deleteProfile(ctx) {
+  const profile = _endpointById(S[ctx.endpointIdKey]);
+  if (!profile) return;
+  if (S.endpoints.length < 2) {
+    toast("Keep at least one profile", true);
+    return;
+  }
+  showConfirmModal(
+    {
+      title: "Delete profile?",
+      message: `Delete the profile "${esc(profileLabel(profile))}"? This cannot be undone.`,
+      confirmText: "Delete",
+    },
+    async () => {
+      try {
+        await api.del(`/endpoints/${profile.id}`);
+      } catch (e) {
+        toast(`Failed to delete: ${e.message}`, true);
+        return;
+      }
+      _invalidateAvailableModels(profile.id);
+      S.endpoints.splice(S.endpoints.indexOf(profile), 1);
+      // A lane left without its profile takes the first remaining one.
+      for (const lane of [WRITER_CTX, AGENT_CTX]) {
+        if (S[lane.endpointIdKey] === profile.id) await _selectProfile(lane, S.endpoints[0].id);
+      }
+      renderEndpoints();
+      notify("endpoints");
+      toast("Deleted");
+    },
+  );
 }
 
 function _setKeyVisible(btn, input, visible) {
@@ -1400,8 +1367,12 @@ registerActions("models", {
   sameAsWriter: (el) => toggleAgentSameAsWriter(el.checked),
   toggleApiKey: (el) => _toggleApiKeyVisibility(el),
   test: () => _runEndpointTests(),
+  selectProfile: (el) => _selectProfile(_laneCtx(el.dataset.profileLane), Number(el.value)),
+  newProfile: (el) => _newProfile(_laneCtx(el.dataset.lane)),
+  renameProfile: (el) => _renameProfile(_laneCtx(el.dataset.lane)),
+  deleteProfile: (el) => _deleteProfile(_laneCtx(el.dataset.lane)),
   deleteOption: (el) => {
     const option = el.closest(".cb-option");
-    _deleteComboboxItem(option.dataset.type, Number(option.dataset.id), el.dataset.lane);
+    _deleteComboboxItem(Number(option.dataset.id));
   },
 });

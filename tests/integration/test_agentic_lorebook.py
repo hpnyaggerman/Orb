@@ -1,4 +1,4 @@
-"""Agentic activation uses only the Director's picks through solo and group turns."""
+"""Agentic activation adds the Director's picks to keyword activation through solo and group turns."""
 
 import pytest
 
@@ -25,7 +25,7 @@ async def _scene(client, kind):
 
 @pytest.mark.parametrize("kind", ["solo", "group"])
 @pytest.mark.parametrize("selection", ["picked", "empty", "failed"])
-async def test_agent_picks_replace_keyword_activation(client, llm_mock, kind, selection):
+async def test_agent_picks_add_to_keyword_activation(client, llm_mock, kind, selection):
     await update_settings({"agentic_lorebook_enabled": 1, "enable_agent": 1, "enabled_tools": {}})
     cid = await _scene(client, kind)
     if selection == "failed":
@@ -65,7 +65,7 @@ async def test_agent_picks_replace_keyword_activation(client, llm_mock, kind, se
     writer = writers[0]
     tail = writer["messages"][-1]["content"]
     assert ("The dragon guards a hidden hoard." in tail) == (selection == "picked")
-    assert "The city lies beyond the volcano." not in tail
+    assert "The city lies beyond the volcano." in tail
     assert "The moon is shattered." in writer["messages"][0]["content"]
     assert "Append a health bar." in tail
     reply = [row for row in await get_messages(cid) if row["role"] == "assistant"][-1]

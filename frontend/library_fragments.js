@@ -13,6 +13,7 @@ import {
   repaintDecisionSection,
 } from "./library_decisions.js";
 import { closeModal, closeSubModal, confirmDelete, showModal, showSubModal } from "./modal.js";
+import { profileLabel } from "./settings_profiles.js";
 import { S, subscribe, upgradeLegacyFragment } from "./state.js";
 import { refreshState, updateStateTab } from "./state_panel.js";
 import { $, boolFlag, esc, escAttr, toast } from "./utils.js";
@@ -192,7 +193,13 @@ export async function loadInteractiveFragments() {
 }
 
 // Direction gates before-Writer state updates, which the fragment list notes.
-subscribe("settings", (patch) => ("enable_agent" in patch || "enabled_tools" in patch) && renderInteractiveFragments());
+subscribe(
+  "settings",
+  (patch) =>
+    ("enable_agent" in patch || "enabled_tools" in patch || "director_individual_fragments" in patch) &&
+    renderInteractiveFragments(),
+);
+subscribe("endpoints", () => renderInteractiveFragments());
 
 export function renderInteractiveFragments() {
   updateStateTab();
@@ -240,7 +247,7 @@ export function renderInteractiveFragments() {
 function _interactiveFragmentRowHtml(f) {
   const enabled = boolFlag(f.enabled);
   const toggleId = `interactive-frag-toggle-${f.id}`;
-  const userBadge = _interactiveTypeBadge(f);
+  const userBadge = _interactiveTypeBadge(f) + _profileBadge(f);
   const { disabled: featureDisabled, title: itemTitle } = _featureGate(f);
   return `
     <div class="fragment-item${featureDisabled ? " frag-feature-disabled" : ""}" data-id="${escAttr(f.id)}" title="${escAttr(itemTitle)}" data-wf-action="fragments:openInteractive" data-frag-id="${escAttr(f.id)}">
@@ -411,6 +418,8 @@ function updateInteractiveFragmentExample(fieldType) {
   if (descRow) descRow.style.display = isDecision ? "none" : "";
   const gateRow = document.getElementById("interactive-frag-gate-row");
   if (gateRow) gateRow.style.display = fieldType === "post_processing" ? "" : "none";
+  const profileRow = document.getElementById("interactive-frag-profile-row");
+  if (profileRow) profileRow.style.display = PROFILE_TYPES.has(fieldType) ? "" : "none";
   _repaintGateNote();
   _syncStateControls();
   const decisionSection = document.getElementById("decision-section");
@@ -579,6 +588,35 @@ function _readInteractiveFragForm() {
   return fieldType === "decision" ? { ...base, ...readDecisionFields() } : base;
 }
 
+// The fragment types that get a model call of their own under individual fragment processing, and so may name a profile.
+const PROFILE_TYPES = new Set(["string", "array", "state"]);
+
+// Global fragments only: a card travels between installs, and profile ids do not.
+function _profileFieldHtml(d) {
+  const options = (S.endpoints || [])
+    .map(
+      (e) =>
+        `<option value="${e.id}"${e.id === d.profile_endpoint_id ? " selected" : ""}>${esc(profileLabel(e))}</option>`,
+    )
+    .join("");
+  return `
+    <div class="field" id="interactive-frag-profile-row" style="${PROFILE_TYPES.has(d.field_type) ? "" : "display:none"}">
+      <label>Profile <span style="font-size:11px;color:var(--text-muted)">(runs this fragment's own call when Individual fragment processing is on)</span></label>
+      <select id="interactive-frag-profile">
+        <option value="">Agent (default)</option>
+        ${options}
+      </select>
+    </div>`;
+}
+
+function _profileBadge(f) {
+  const profile = PROFILE_TYPES.has(f.field_type) && (S.endpoints || []).find((e) => e.id === f.profile_endpoint_id);
+  if (!profile) return "";
+  const on = S.directorIndividualFragments;
+  const title = `Runs on the profile "${profileLabel(profile)}"${on ? "" : " once Individual fragment processing is on"}`;
+  return ` <span class="frag-type-badge${on ? "" : " frag-badge-inactive"}" title="${escAttr(title)}">@</span>`;
+}
+
 function showInteractiveFragmentModal(fragId = null) {
   const f = fragId ? S.interactiveFragments.find((x) => x.id === fragId) : null;
   const isEdit = !!f;
@@ -597,6 +635,7 @@ function showInteractiveFragmentModal(fragId = null) {
     `
     <h2>${isEdit ? "Edit" : "New"} Interactive Fragment</h2>
     ${_interactiveFragFormHtml(d, isEdit)}
+    ${_profileFieldHtml(d)}
     <div class="modal-actions">
       ${isEdit ? `<button class="btn btn-danger" data-wf-action="fragments:deleteInteractive" data-frag-id="${escAttr(d.id)}">Delete</button>` : ""}
       <button class="btn" data-wf-action="modal:close">Cancel</button>
@@ -616,6 +655,8 @@ async function saveInteractiveFragment(isEdit) {
   // Option names collapse into the JSON objects the columns are sent as, so a blank or repeated one has to be caught
   // before the request or it is caught by nobody. Routed through the same renderer as a 422.
   if (d.field_type === "decision" && _showDecisionProblems(decisionDraftProblems())) return;
+  const profile = document.getElementById("interactive-frag-profile")?.value;
+  d.profile_endpoint_id = PROFILE_TYPES.has(d.field_type) && profile ? Number(profile) : null;
   try {
     if (isEdit) await api.put(`/interactive-fragments/${d.id}`, d);
     else await api.post("/interactive-fragments", d);
@@ -804,8 +845,13 @@ function _wireCardFragModal(type, isEdit, fragId) {
       }
     }
     const globals = type === "mood" ? S.moodFragments : S.interactiveFragments;
-    if (!isEdit && (globals.some((g) => g.id === d.id) || _cardFragPending[type].some((f) => f.id === d.id))) {
-      toast(`A ${type === "mood" ? "mood" : "interactive"} fragment with this ID already exists`, true);
+    const key = validate.fragmentIdKey(d.id);
+    const taken = (list) => list.some((f) => validate.fragmentIdKey(f.id) === key);
+    if (!isEdit && (taken(globals) || taken(_cardFragPending[type]))) {
+      toast(
+        `A ${type === "mood" ? "mood" : "interactive"} fragment with this ID already exists (IDs that differ only by case or separators are the same)`,
+        true,
+      );
       return;
     }
     const existing = isEdit ? _cardFragPending[type].find((f) => f.id === fragId) : null;

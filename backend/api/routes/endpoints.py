@@ -13,6 +13,7 @@ from fastapi import APIRouter, HTTPException
 from ...core.domain_types import AgentLane, EndpointKind
 from ...core.settings import Settings
 from ...database import (
+    copy_endpoint,
     create_endpoint,
     create_model_config,
     delete_endpoint,
@@ -38,7 +39,7 @@ from ...inference import (
 )
 from ...inference.claude_code import ENDPOINT as CLAUDE_CODE_ENDPOINT
 from ...inference.claude_code import ClaudeCodeError, cli_status
-from ..schemas import EndpointCreate, EndpointUpdate, ModelConfigCreate, ModelConfigUpdate
+from ..schemas import EndpointCopy, EndpointCreate, EndpointUpdate, ModelConfigCreate, ModelConfigUpdate
 
 router = APIRouter()
 
@@ -175,6 +176,14 @@ async def _test_chat_lane(settings: Settings, lane: AgentLane) -> dict[str, Any]
         return {"ok": False, "error": str(exc)}
     except Exception:  # noqa: BLE001 -- diagnostic failures must not hide the other lane's result
         return {"ok": False, "error": "Connection test failed"}
+
+
+@router.post("/api/endpoints/{endpoint_id}/copy")
+async def api_copy_endpoint(endpoint_id: int, data: EndpointCopy):
+    row = await copy_endpoint(endpoint_id, data.name.strip())
+    if row is None:
+        raise HTTPException(404, "Endpoint not found")
+    return public_endpoint(row)
 
 
 @router.post("/api/endpoints/test")

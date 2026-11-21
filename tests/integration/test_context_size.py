@@ -109,8 +109,8 @@ async def test_context_size_counts_prompt_rendered_message(client):
     assert response["breakdown"]["messages"]["chars"] == len(replacement)
 
 
-async def test_agentic_lorebook_bills_only_what_the_writer_can_receive(client):
-    """Agentic lorebook bills no non-constant entries before the Director picks, even when the latest message matches."""
+async def test_agentic_lorebook_bills_keyword_matches_before_the_pick(client):
+    """Before the Director picks, agentic lorebook bills the entries a keyword in the latest two messages activates."""
     world = await create_world({"name": "Armory", "is_global": True})
     await create_lorebook_entry(world["id"], {"name": "Sword", "content": "A legendary blade.", "keywords": ["sword"]})
     cid = await client.create("/api/conversations", json={"title": "Armory"})
@@ -124,4 +124,4 @@ async def test_agentic_lorebook_bills_only_what_the_writer_can_receive(client):
     agentic = await client.get_json(f"/api/conversations/{cid}/context-size")
 
     assert substring["breakdown"]["lorebook"]["chars"] > 0
-    assert agentic["breakdown"]["lorebook"]["chars"] == 0
+    assert agentic["breakdown"]["lorebook"]["chars"] == substring["breakdown"]["lorebook"]["chars"]

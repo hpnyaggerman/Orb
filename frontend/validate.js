@@ -172,6 +172,14 @@ const FRAGMENT_TEXT_FIELDS = {
   injection_label: [MAX_FRAGMENT_LABEL, "Injection label"],
 };
 
+// Two fragment ids that differ only by case or separators are one field: a model's reply is read that way, so such a pair
+// could never be told apart. Mirrors fold_key in backend/core/utils.py.
+function fragmentIdKey(id) {
+  return String(id ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+}
+
 function fragmentText(data, keys, requiredKeys) {
   const values = Object.fromEntries(keys.map((key) => [key, (data[key] || "").trim()]));
   for (const key of requiredKeys) {
@@ -338,6 +346,7 @@ export const validate = {
   validateAlternateGreetings,
   validateMoodFragment,
   validateInteractiveFragment,
+  fragmentIdKey,
   validateSetting,
   validatePersona,
   validatePhraseVariants,

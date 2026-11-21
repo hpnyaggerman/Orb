@@ -173,7 +173,13 @@ class OpenAICompatibleImageAdapter(ImageAdapter):
         )
 
     def _client(self, timeout: float) -> OpenAIImageClient:
-        return OpenAIImageClient(self._base_url(), str(self._entry.get("api_key") or ""), label=self.label, timeout=timeout)
+        return OpenAIImageClient(
+            self._base_url(),
+            str(self._entry.get("api_key") or ""),
+            label=self.label,
+            timeout=timeout,
+            proxy=str(self._entry.get("proxy") or ""),
+        )
 
     def _require_preset(self) -> ProviderPreset:
         """Enough to reach the provider at all -- the discovery paths.

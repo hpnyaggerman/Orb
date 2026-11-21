@@ -30,7 +30,7 @@ class _PartialUpdate(BaseModel):
 
 
 class SettingsUpdate(_PartialUpdate):
-    nullable_fields = frozenset({"active_persona_id", "active_endpoint_id", "agent_endpoint_id"})
+    nullable_fields = frozenset({"active_persona_id", "active_endpoint_id", "agent_endpoint_id", "state_entry_cap"})
     # The connection (endpoint_url, api_key), model_name and hyperparameters (temperature, min_p, top_k, top_p,
     # repetition_penalty, max_tokens) are NOT on this contract: they live on the active endpoint and its model_config, edited
     # via /endpoints/{id} and /models/{id}, and get_settings() overlays them for reads. The frontend still includes them in its
@@ -89,6 +89,9 @@ class SettingsUpdate(_PartialUpdate):
         return v
 
     director_individual_fragments: bool | None = None
+    director_individual_speakers: bool | None = None
+    state_entry_cap: int | None = Field(default=None, ge=1)
+    state_turn_tag: Literal["first", "edit"] | None = None
     inspector_open_states: dict | None = None
     workflows_globally_enabled: bool | None = None
     # Floor, not a formality: the cap is enforced by evicting on the next
@@ -104,7 +107,22 @@ class StateOperation(BaseModel):
     """
 
     fragment_id: str
-    op: Literal["set", "clear", "add", "revise", "retire"]
+    op: Literal[
+        "set",
+        "clear",
+        "add",
+        "revise",
+        "retire",
+        "unretire",
+        "hide_director",
+        "show_director",
+        "hide_writer",
+        "show_writer",
+        "protect",
+        "unprotect",
+        "hide_all",
+        "show_all",
+    ]
     text: str = ""
     entry_id: str = ""
 
@@ -132,6 +150,12 @@ class EndpointCreate(BaseModel):
     kind: EndpointKind = "chat"
 
 
+class EndpointCopy(BaseModel):
+    """The name of the profile a copy creates."""
+
+    name: str = ""
+
+
 class EndpointUpdate(_PartialUpdate):
     nullable_fields = frozenset({"active_model_config_id", "agent_active_model_config_id"})
     url: str | None = None
@@ -140,19 +164,20 @@ class EndpointUpdate(_PartialUpdate):
     agent_active_model_config_id: int | None = None
     completion_mode: CompletionMode | None = None
     proxy: str | None = None
+    name: str | None = None
 
     @field_validator("proxy")
     @classmethod
     def _validate_proxy(cls, v: str | None) -> str | None:
-        # Empty/blank means "no proxy". A set value must use a scheme httpx accepts (http/https, or socks5 via the httpx[socks]
-        # extra); reject anything else here so a typo fails at save time, not on every LLM turn.
+        # Empty/blank means "no proxy". A set value must use a scheme httpx accepts (http/https, or socks5/socks5h via the
+        # httpx[socks] extra); reject anything else here so a typo fails at save time, not on every LLM turn.
         if v is None:
             return v
         v = v.strip()
         if not v:
             return ""
-        if urlsplit(v).scheme.lower() not in ("http", "https", "socks5"):
-            raise ValueError("proxy URL must start with http://, https://, or socks5://")
+        if urlsplit(v).scheme.lower() not in ("http", "https", "socks5", "socks5h"):
+            raise ValueError("proxy URL must start with http://, https://, socks5://, or socks5h://")
         return v
 
 
@@ -306,6 +331,7 @@ class InteractiveFragmentCreate(_DecisionFields, _StateFields):
     cooldown_turns: int = Field(0, ge=0, le=50)
     post_processing_gate: str = Field("", max_length=4000)
     post_processing_gate_replies: int = Field(0, ge=0, le=10)
+    profile_endpoint_id: int | None = None
 
 
 class InteractiveFragmentUpdate(_DecisionFields, _StateFields):
@@ -319,6 +345,7 @@ class InteractiveFragmentUpdate(_DecisionFields, _StateFields):
     cooldown_turns: int | None = Field(None, ge=0, le=50)
     post_processing_gate: str | None = Field(None, max_length=4000)
     post_processing_gate_replies: int | None = Field(None, ge=0, le=10)
+    profile_endpoint_id: int | None = None
 
 
 class InteractiveFragmentReorder(BaseModel):

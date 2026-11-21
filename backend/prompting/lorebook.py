@@ -15,6 +15,24 @@ LOREBOOK_SCAN_DEPTH = 6
 DYNAMIC_SECTION_TITLE = "Dynamic World State"
 
 
+AGENTIC_LOREBOOK_SCAN_DEPTH = 2
+
+
+def _linked_entries(
+    picked: Sequence[Mapping[str, Any]],
+    candidates: Sequence[Mapping[str, Any]],
+) -> list[Mapping[str, Any]]:
+    """Candidates whose keywords hit the content of the *picked* entries.
+
+    Matching is the keyword scan's own, run over the picked content instead of
+    messages. One step only: a linked entry's content links nothing further,
+    since chaining through an interlinked book (a region naming its towns, each
+    town its people) would activate most of it every turn.
+    """
+    texts = [{"content": entry.get("content")} for entry in picked]
+    return select_keyword_entries(texts, candidates, scan_depth=len(texts))
+
+
 def is_dynamic(entry: Mapping[str, Any]) -> bool:
     """True when *entry* is an Agent-managed overlay row rather than authored lore."""
     return entry.get("entry_layer") == "dynamic"
@@ -39,10 +57,16 @@ def select_effective_entries(entries: Sequence[Mapping[str, Any]]) -> list[Mappi
 
 
 def build_lorebook_catalog(entries: Sequence[Mapping[str, Any]]) -> str:
-    """Render effective non-constant entries grouped by World, with up to three
-    non-name keywords. Return empty when none remain.
+    """Build the Director's lorebook catalog for the agentic activation path.
 
-    Projection removes suppressed/superseded entries; constants use the cached prefix.
+    Lists each non-``constant`` entry (name + up to 3 keywords, excluding any
+    keyword equal to the entry name), grouped by
+    world. Constant entries are always injected and excluded here. Returns
+    ``""`` when there are no non-constant candidates.
+
+    Projected first, so the Director is offered the lore that is actually in
+    effect: a replaced authored entry never appears alongside the dynamic entry
+    that supersedes it, and a suppressed one is not offered at all.
     """
     candidates = [e for e in select_effective_entries(entries) if not e.get("constant")]
     if not candidates:
@@ -53,7 +77,7 @@ def build_lorebook_catalog(entries: Sequence[Mapping[str, Any]]) -> str:
         groups.setdefault(e.get("world_name") or "", []).append(e)
 
     parts = [
-        "**Available Lorebook Entries** — activate the ones relevant to the scene via `selected_lorebook_entries`. Possible values are wrapped in square brackets."
+        "**Available Lorebook Entries** — activate every entry that bears on the scene via `selected_lorebook_entries`. Possible values are wrapped in square brackets."
     ]
     for world, items in groups.items():
         if world:
@@ -184,37 +208,59 @@ def _resolve_director_picks(
     return matched, recovered, unmatched
 
 
-def director_pick_diagnostics(entries: Sequence[Mapping[str, Any]], picks: Sequence[str]) -> tuple[list[str], list[str]]:
-    """Return delimiter-recovered and unknown picks for upper-layer logging."""
+def director_pick_diagnostics(
+    entries: Sequence[Mapping[str, Any]],
+    picks: Sequence[str],
+) -> tuple[list[str], list[str], list[str]]:
+    """Return delimiter-recovered picks, unknown picks, and entries linked from the picks' content, for logging."""
     effective = select_effective_entries(entries)
     candidates = [entry for entry in effective if not entry.get("constant")]
-    _, recovered, unmatched = _resolve_director_picks(
-        picks, {_fold_name(entry) for entry in candidates}, {_fold_name(entry) for entry in effective}
+    matched, recovered, unmatched = _resolve_director_picks(
+        picks,
+        {_fold_name(entry) for entry in candidates},
+        {_fold_name(entry) for entry in effective},
     )
-    return recovered, unmatched
+    picked = [entry for entry in candidates if _fold_name(entry) in matched]
+    linked = [entry.get("name", "") for entry in _linked_entries(picked, candidates) if _fold_name(entry) not in matched]
+    return recovered, unmatched, linked
 
 
 def select_active_entries(
     entries: Sequence[Mapping[str, Any]],
-    messages: Sequence[Mapping[str, Any]] | None = None,
+    messages: Sequence[Mapping[str, Any]] | None,
     *,
-    scan_depth: int = LOREBOOK_SCAN_DEPTH,
-    director_selected: Sequence[str] | None = None,
+    scan_depth: int,
+    director_selected: Sequence[str] = (),
 ) -> list[Mapping[str, Any]]:
-    """Select effective non-constant entries by Director names or recent keywords.
+    """Select the active lorebook entries for the trailing block.
 
-    An explicit Director selection, including an empty one, replaces keyword activation. Otherwise scan at most scan_depth
-    messages. Preserve input order and exclude constants already carried by the system prefix or depth block.
+    An entry is active when a keyword matched within the ``scan_depth`` most
+    recent messages, OR its ``name`` is in *director_selected* (case-insensitive,
+    trimmed, and stripped of the catalog's own ``[...]`` delimiters -- see
+    :func:`normalize_director_pick`), OR one of its keywords appears in the
+    content of an entry so named (see :func:`_linked_entries`). The pool is
+    projected to the effective layer first, then constant entries are excluded
+    -- they ride the cached system prefix, and filtering here (rather than per
+    caller) also keeps a director pick that names a constant entry from
+    duplicating it into the trailing block. Returns entries in input order --
+    the union underlying both the substring (``director_selected=()``) and
+    agentic paths.
     """
     effective = select_effective_entries(entries)
     candidates = [e for e in effective if not e.get("constant")]
-    if director_selected is None:
-        return select_keyword_entries(messages or [], candidates, scan_depth)
-
     director_named, _, _ = _resolve_director_picks(
-        director_selected, {_fold_name(e) for e in candidates}, {_fold_name(e) for e in effective}
+        director_selected,
+        {_fold_name(e) for e in candidates},
+        {_fold_name(e) for e in effective},
     )
-    return [e for e in candidates if _fold_name(e) in director_named]
+    keyword_hit = {id(e) for e in select_keyword_entries(messages or [], candidates, scan_depth)}
+    picked = [e for e in candidates if _fold_name(e) in director_named]
+    linked = {id(e) for e in _linked_entries(picked, candidates)}
+
+    def is_active(entry: Mapping[str, Any]) -> bool:
+        return id(entry) in keyword_hit or id(entry) in linked or _fold_name(entry) in director_named
+
+    return [e for e in candidates if is_active(e)]
 
 
 def _render_section(entries: Sequence[Mapping[str, Any]], resolve, header: str) -> list[str]:
@@ -260,18 +306,20 @@ def render_lorebook_block(
 
 def compute_lorebook_block(
     entries: Sequence[Mapping[str, Any]],
-    messages: Sequence[Mapping[str, Any]] | None = None,
+    messages: Sequence[Mapping[str, Any]] | None,
     *,
-    scan_depth: int = LOREBOOK_SCAN_DEPTH,
-    director_selected: Sequence[str] | None = None,
+    scan_depth: int,
+    director_selected: Sequence[str] = (),
     macros: Macros | None = None,
 ) -> str:
-    """Select entries by the active mode and render the ``**Lorebook**`` block.
+    """Select active entries (all sources) and render the ``**Lorebook**`` block.
 
-    The shared core behind both named entry points below.
+    The shared core behind both named entry points and the pipeline's
+    ``LorebookTurn.writer_block`` (``pipeline/state.py``).
     """
     return render_lorebook_block(
-        select_active_entries(entries, messages, scan_depth=scan_depth, director_selected=director_selected), macros
+        select_active_entries(entries, messages, scan_depth=scan_depth, director_selected=director_selected),
+        macros,
     )
 
 
@@ -291,15 +339,26 @@ def compute_agentic_lorebook_block(
     entries: Sequence[Mapping[str, Any]],
     selected_names: Sequence[str],
     macros: Macros | None = None,
+    messages: Sequence[Mapping[str, Any]] | None = None,
 ) -> str:
     """Agentic path: build the trailing lorebook block from the Director's selection.
 
-    Includes only entries whose ``name`` matches *selected_names* (case-insensitive, trimmed). Keywords never activate entries
-    in this mode; an empty or unmatched selection produces an empty block.
-    Constant entries are excluded -- they ride the cached system prefix (:func:`compute_constant_lorebook_block`) or, with
-    ``at_depth``, the depth block (:func:`compute_depth_lorebook_block`). Returns ``""`` when nothing matches.
+    Includes entries whose ``name`` matches *selected_names* (case-insensitive,
+    trimmed) + entries whose keywords appear in those entries' content + entries
+    triggered by a keyword scan over the current turn
+    (``AGENTIC_LOREBOOK_SCAN_DEPTH``), so keywords the Director overlooks still
+    activate their entries. Constant entries are excluded -- they ride the cached
+    system prefix (:func:`compute_constant_lorebook_block`) or, with
+    ``at_depth``, the depth block (:func:`compute_depth_lorebook_block`).
+    Returns ``""`` when nothing matches.
     """
-    return compute_lorebook_block(entries, director_selected=selected_names, macros=macros)
+    return compute_lorebook_block(
+        entries,
+        messages or [],
+        scan_depth=AGENTIC_LOREBOOK_SCAN_DEPTH,
+        director_selected=selected_names or (),
+        macros=macros,
+    )
 
 
 def compute_constant_lorebook_block(entries: Sequence[Mapping[str, Any]], macros: Macros | None = None) -> str:

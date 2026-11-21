@@ -6,17 +6,20 @@ import json
 import logging
 import re
 from collections.abc import AsyncIterator, Mapping, Sequence
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any
 
 from ....core import (
+    MAX_ACTIVE_ENTRIES,
     ChatMessage,
     ContentPart,
+    Macros,
     StateFragment,
     StateOp,
     StateRejection,
     StateView,
     extract_hyperparams,
+    match_folded,
     plan_state_ops,
 )
 from ....core.llm_types import CompletionMessage
@@ -26,6 +29,9 @@ from ....inference import CachedBase, LLMClient, parse_tool_calls, reasoning_cfg
 from ....prompting.tool_schemas import UPDATE_STATE_CHOICE, build_state_tool
 from ...timing import timed_events
 from .prompts import AliasedEntry, build_state_request, entry_aliases
+
+if TYPE_CHECKING:
+    from ...state import FragmentModel
 
 logger = logging.getLogger(__name__)
 
@@ -105,7 +111,7 @@ def parse_state_call(
             fragment = by_id.get(key)
             if fragment is None:
                 # The shared schema includes other fragments during split calls.
-                if key not in known_ids:
+                if match_folded(key, known_ids) is None:
                     rejections.append(StateRejection(key, "update", "unknown_fragment", f"No state field {key!r}."))
                 continue
             if fragment.mode == "entries":
@@ -145,8 +151,14 @@ async def state_step(
     reasoning_on: bool = False,
     reasoning_prefill: str = "",
     timing_entries: list[GenerationTimingRow] | None = None,
+    fragment_models: Mapping[str, FragmentModel] | None = None,
+    naming: Macros | None = None,
 ) -> AsyncIterator[Mapping[str, Any]]:
-    """Yield reasoning chunks and a ``failure`` per failed call, then the validated result of the update call(s)."""
+    """Yield reasoning chunks and a ``failure`` per failed call, then the validated result of the update call(s).
+
+    *naming* fills the names in each fragment's Description for the request and its output constraint; validation keeps the
+    fragments as configured.
+    """
     result = StateStepResult()
     if not fragments:
         yield {"type": "done", "result": result}
@@ -155,15 +167,18 @@ async def state_step(
     per_fragment_on = bool(settings.get("director_individual_fragments", 0))
     groups = [[fragment] for fragment in fragments] if per_fragment_on else [list(fragments)]
     hyperparams = extract_hyperparams(settings, lane="agent")
+    cap = settings.get("state_entry_cap", MAX_ACTIVE_ENTRIES)
+    tag = settings.get("state_turn_tag") or "first"
 
     for group in groups:
         if client.is_aborted:
             break
         aliases = entry_aliases(group, view)
+        shown = [replace(f, description=naming.resolve_prompt(f.description)) for f in group] if naming else group
         # The group's live view of the shared schema: listed in the request and narrowing the call where the transport can.
-        live_schema = build_state_tool(group)
+        live_schema = build_state_tool(shown)
         request = build_state_request(
-            group,
+            shown,
             view,
             aliases,
             placement=placement,
@@ -172,6 +187,8 @@ async def state_step(
             scene_direction=scene_direction,
             decision_guidance=decision_guidance,
             user_message=user_message,
+            cap=cap,
+            tag=tag,
         )
         if placement == "after_reply":
             # Replay the Writer exchange so each call extends the warm Writer prefix.
@@ -183,18 +200,23 @@ async def state_step(
         else:
             trailing = [{"role": "user", "content": request}]
 
+        # A fragment updated in a call of its own runs it on the profile it names.
+        own = fragment_models.get(group[0].id) if fragment_models and per_fragment_on else None
+        call_client, call_base, call_params = (
+            (own.client, replace(base, model=own.model), own.hyperparams) if own else (client, base, hyperparams)
+        )
         resp: CompletionMessage = {}
         try:
             async for event in timed_events(
-                base.complete_into(
-                    client,
+                call_base.complete_into(
+                    call_client,
                     resp,
                     label="update_state",
                     trailing=trailing,
                     tool_choice=UPDATE_STATE_CHOICE,
                     kv_tracker=kv_tracker,
                     json_schema=live_schema["function"]["parameters"],
-                    **hyperparams,
+                    **call_params,
                     **reasoning_cfg(reasoning_on, reasoning_prefill),
                 ),
                 timing_entries,
@@ -215,8 +237,9 @@ async def state_step(
 
         raw = json.dumps(resp, default=str)
         logger.info("State step output:\n%s", raw)
-        ops, parse_rejections = parse_state_call(parse_tool_calls(resp), group, aliases, known_ids=known_ids)
-        events, rejections = plan_state_ops(ops, {fragment.id: fragment for fragment in group}, view, source="agent")
+        calls = parse_tool_calls(resp, fields=[*(fragment.id for fragment in fragments), "retire"])
+        ops, parse_rejections = parse_state_call(calls, group, aliases, known_ids=known_ids)
+        events, rejections = plan_state_ops(ops, {fragment.id: fragment for fragment in group}, view, source="agent", cap=cap)
         result.events.extend(events)
         result.rejections.extend([*parse_rejections, *rejections])
 

@@ -15,6 +15,64 @@ from ..seeds import DEFAULT_CONNECTION, DEFAULT_SETTINGS
 _UNSELECTED_CONNECTION: ConnectionSettings = {**DEFAULT_CONNECTION, "endpoint_url": "", "api_key": "", "model_name": ""}
 
 
+async def _agent_lane_overlay(db: Any, endpoint_id: int) -> dict[str, Any]:
+    """The Agent-lane settings keys one endpoint supplies: its connection, and its agent model config's model and samplers."""
+    out: dict[str, Any] = {}
+    rows = list(
+        await db.execute_fetchall(
+            "SELECT id, url, api_key, active_model_config_id, agent_active_model_config_id, completion_mode, proxy FROM endpoints WHERE id = ?",
+            (endpoint_id,),
+        )
+    )
+    if not rows:
+        return out
+    endpoint = dict(rows[0])
+    out["agent_completion_mode"] = endpoint.get("completion_mode", "chat")
+    out["agent_proxy"] = endpoint.get("proxy", "")
+    config_id = endpoint.get("agent_active_model_config_id")
+    if not config_id:
+        return out
+    config_rows = list(
+        await db.execute_fetchall(
+            """SELECT mc.*, e.url AS endpoint_url, e.api_key
+               FROM model_configs mc
+               JOIN endpoints e ON mc.endpoint_id = e.id
+               WHERE mc.id = ? AND mc.endpoint_id = ? AND mc.role = 'agent'""",
+            (config_id, endpoint_id),
+        )
+    )
+    if not config_rows:
+        return out
+    config = dict(config_rows[0])
+    out["agent_endpoint_url"] = config["endpoint_url"]
+    out["agent_api_key"] = config.get("api_key", "")
+    out["agent_model_name"] = config["model_name"]
+    for field in (
+        "temperature",
+        "min_p",
+        "top_k",
+        "top_p",
+        "repetition_penalty",
+        "max_tokens",
+        "reasoning_effort",
+        "reasoning_effort_param",
+        "reasoning_effort_value",
+        "extra_headers",
+        "extra_body",
+    ):
+        # Keep NULL as a present agent-lane override; the extractor distinguishes it from no agent config.
+        out[f"agent_{field}"] = config.get(field)
+    if config.get("system_prompt") is not None:
+        out["agent_system_prompt"] = config["system_prompt"]
+    return out
+
+
+async def get_agent_lane_overlay(endpoint_id: int) -> dict[str, Any]:
+    """The Agent-lane settings keys of one endpoint, as get_settings resolves them for the Agent endpoint."""
+    async with get_db() as db:
+        return await _agent_lane_overlay(db, endpoint_id)
+
+
 async def get_settings() -> Settings:
     async with get_db() as db:
         rows = list(await db.execute_fetchall("SELECT * FROM settings WHERE id = 1"))
@@ -107,49 +165,7 @@ async def get_settings() -> Settings:
         s["agent_shared_system_prompt"] = s.get("agent_shared_system_prompt", "")
         agent_ep_id = s.get("agent_endpoint_id")
         if not s["agent_same_as_writer"] and agent_ep_id:
-            agent_ep_rows = list(
-                await db.execute_fetchall(
-                    "SELECT id, url, api_key, active_model_config_id, agent_active_model_config_id, completion_mode, proxy FROM endpoints WHERE id = ?",
-                    (agent_ep_id,),
-                )
-            )
-            if agent_ep_rows:
-                agent_ep = dict(agent_ep_rows[0])
-                s["agent_completion_mode"] = agent_ep.get("completion_mode", "chat")
-                s["agent_proxy"] = agent_ep.get("proxy", "")
-                agent_mc_id = agent_ep.get("agent_active_model_config_id")
-                if agent_mc_id:
-                    agent_mc_rows = list(
-                        await db.execute_fetchall(
-                            """SELECT mc.*, e.url AS endpoint_url, e.api_key
-                           FROM model_configs mc
-                           JOIN endpoints e ON mc.endpoint_id = e.id
-                           WHERE mc.id = ? AND mc.endpoint_id = ? AND mc.role = 'agent'""",
-                            (agent_mc_id, agent_ep_id),
-                        )
-                    )
-                    if agent_mc_rows:
-                        amc = dict(agent_mc_rows[0])
-                        s["agent_endpoint_url"] = amc["endpoint_url"]
-                        s["agent_api_key"] = amc.get("api_key", "")
-                        s["agent_model_name"] = amc["model_name"]
-                        for field in (
-                            "temperature",
-                            "min_p",
-                            "top_k",
-                            "top_p",
-                            "repetition_penalty",
-                            "max_tokens",
-                            "reasoning_effort",
-                            "reasoning_effort_param",
-                            "reasoning_effort_value",
-                            "extra_headers",
-                            "extra_body",
-                        ):
-                            # Keep NULL as a present agent-lane override; the extractor distinguishes it from no agent config.
-                            s[f"agent_{field}"] = amc.get(field)
-                        if amc.get("system_prompt") is not None:
-                            s["agent_system_prompt"] = amc["system_prompt"]
+            s.update(await _agent_lane_overlay(db, agent_ep_id))
         # Transport mode defaults: no active endpoint => 'chat'; agent sharing the
         # writer endpoint inherits the writer's mode (its own overlay never ran).
         s.setdefault("completion_mode", "chat")
@@ -276,6 +292,9 @@ async def update_settings(data: dict) -> Settings:
             "assistant_tool_groups",
             "searxng_url",
             "director_individual_fragments",
+            "director_individual_speakers",
+            "state_entry_cap",
+            "state_turn_tag",
             "inspector_open_states",
             "workflows_globally_enabled",
             # The artifact cache's size cap. Editable so artifacts self-trim at a size the user picked; the LRU-3 eviction that

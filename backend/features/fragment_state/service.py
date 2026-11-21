@@ -14,6 +14,7 @@ from ...core import (
     StateEntry,
     StateFragment,
     StateOp,
+    draft_delta,
     fold_events,
     plan_state_ops,
     state_fragment_of,
@@ -60,6 +61,10 @@ def _entry_projection(entry: StateEntry, turns: Mapping[int, int]) -> dict[str, 
         "source": entry.source,
         "message_id": entry.message_id,
         "turn_index": turns.get(entry.message_id) if entry.message_id is not None else None,
+        "first_turn": entry.first_turn,
+        "hidden_director": entry.hidden_director,
+        "hidden_writer": entry.hidden_writer,
+        "protected": entry.protected,
     }
 
 
@@ -72,6 +77,7 @@ async def state_panel(cid: str) -> dict[str, Any]:
     turns = {m["id"]: m["turn_index"] for m in path}
     events = await db.get_state_events_for_path(cid, list(turns))
     view = fold_events(events)
+    cap = (await db.get_settings()).get("state_entry_cap", MAX_ACTIVE_ENTRIES)
     configured = await configured_state_fragments(conv)
     configured_ids = {item.fragment.id for item in configured}
 
@@ -90,9 +96,13 @@ async def state_panel(cid: str) -> dict[str, Any]:
                 "enabled": fragment.enabled,
                 "configured": True,
                 "read_only": not fragment.enabled,
-                "full": fragment.mode == "entries" and len(entries) >= MAX_ACTIVE_ENTRIES,
+                "full": fragment.mode == "entries" and cap is not None and len(entries) >= cap,
                 "several_values": fragment.mode == "value" and len(entries) > 1,
                 "entries": [_entry_projection(entry, turns) for entry in entries],
+                # What Unretire can bring back: a list's retired entries. A value's former values are history only.
+                "retired": [_entry_projection(entry, turns) for entry in view.retired.get(fragment.id, {}).values()]
+                if fragment.mode == "entries"
+                else [],
             }
         )
     with_history = list(dict.fromkeys(str(event["fragment_id"]) for event in events))
@@ -114,12 +124,13 @@ async def state_panel(cid: str) -> dict[str, Any]:
                 "full": False,
                 "several_values": False,
                 "entries": [_entry_projection(entry, turns) for entry in entries],
+                "retired": [],
             }
         )
     return {
         "fragments": fragments,
         "has_state": bool(events),
-        "limits": {"text": MAX_STATE_TEXT_CHARS, "entries": MAX_ACTIVE_ENTRIES},
+        "limits": {"text": MAX_STATE_TEXT_CHARS, "entries": cap},
     }
 
 
@@ -161,12 +172,25 @@ async def apply_manual_op(cid: str, op: StateOp) -> list[dict[str, Any]]:
         raise StateWriteError("The text is empty.")
 
     path = await db.get_active_path(cid)
-    view = await db.fold_path_state(cid, [m["id"] for m in path])
-    events, rejections = plan_state_ops([op], {fragment.id: fragment}, view, source="user")
+    rows = await db.get_state_events_for_path(cid, [m["id"] for m in path])
+    draft = {
+        row["id"] for row in rows if row["message_id"] == int(leaf_id) and row["manual"] and row["fragment_id"] == fragment.id
+    }
+    base = fold_events(row for row in rows if row["id"] not in draft)
+    view = fold_events(rows)
+    ops = [op]
+    if op.op in ("hide_all", "show_all"):
+        ops = [
+            StateOp(f"{op.op[:4]}_{reader}", fragment.id, entry_id=entry.entry_id)
+            for entry in view.active(fragment.id)
+            for reader in ("director", "writer")
+        ]
+    cap = (await db.get_settings()).get("state_entry_cap", MAX_ACTIVE_ENTRIES)
+    events, rejections = plan_state_ops(ops, {fragment.id: fragment}, view, source="user", cap=cap)
     if rejections:
         rejection = rejections[0]
         raise StateWriteError(rejection.detail or rejection.reason, status=422)
-    await db.add_state_events(cid, int(leaf_id), events)
+    await db.replace_manual_events(cid, int(leaf_id), fragment.id, draft_delta(base, view, fragment))
     return events
 
 

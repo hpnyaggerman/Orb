@@ -404,7 +404,7 @@ async def editor_stage(
                 reasoning_on=cfg.editor_reasoning_on,
                 reasoning_prefill=cfg.editor_reasoning_prefill,
                 audit_context_msgs=editor_audit_msgs,
-                writer_user_msg=state.writer_content,
+                writer_user_msg=state.agent_replay,
                 post_processing_fragments=post_processing_fragments if post_processing_needed else None,
                 feedback_fragments=feedback_fragments if feedback_needed else None,
                 judge_config=judge_config,

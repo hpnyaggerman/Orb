@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ....prompting.tool_catalog import get_tool, require_tool
+from ....prompting.tool_schemas import wire_field
 from .._prompting import REASONING_GUIDANCE, field_hint, tool_call_instruction
 
 DIRECTOR_PREAMBLE = (
@@ -20,9 +21,11 @@ def _moods_options_block(
 ) -> str:
     # A resting mood is neither offered nor carried into this turn, so listing it
     # as previously active only invites the model to pick it again.
-    moods = ", ".join(mood for mood in active_moods if mood not in resting) or "none"
+    moods = ", ".join(wire_field(mood) for mood in active_moods if mood not in resting) or "none"
     fragments = "\n".join(
-        f"* [{fragment['id']}] - {fragment['description']}" for fragment in mood_fragments if fragment["id"] not in resting
+        f"* [{wire_field(fragment['id'])}] - {fragment['description']}"
+        for fragment in mood_fragments
+        if fragment["id"] not in resting
     )
     return f"Previously active moods: {moods}\n\nAvailable writing moods:\n{fragments}"
 
@@ -52,14 +55,16 @@ def build_director_tool_prompt(
     schema = tool_schema if tool_schema is not None else tool["schema"]
     preamble = DIRECTOR_PREAMBLE + (REASONING_GUIDANCE if reasoning_on else "")
     fragments = (
-        {fragment["id"]: fragment for fragment in (interactive_fragments or [])} if tool_name == "direct_scene" else None
+        {wire_field(fragment["id"]): fragment for fragment in (interactive_fragments or [])}
+        if tool_name == "direct_scene"
+        else None
     )
     parts = [preamble, tool_call_instruction(tool_name, schema, fragments=fragments)]
     if tool_name == "direct_scene":
         if cast_instruction:
             parts.append(cast_instruction)
         progressive_lines = [
-            f"* {fragment['id']}: {(progressive_state or {}).get(fragment['id'])}"
+            f"* {wire_field(fragment['id'])}: {(progressive_state or {}).get(fragment['id'])}"
             for fragment in (interactive_fragments or [])
             if fragment.get("field_type") == "state" and (progressive_state or {}).get(fragment["id"])
         ]
@@ -104,7 +109,7 @@ def build_director_scene_step_prompt(
             parts.append("Scene direction decided this turn (pick moods that fit it):\n" + "\n".join(scene))
         parts.append(_moods_options_block(active_moods, mood_fragments, resting))
     else:
-        fragment_id = target_fragment["id"]
+        fragment_id = wire_field(target_fragment["id"])
         hint = field_hint(target_fragment["field_type"])
         parts.append(
             f"Call ONLY direct_scene - {description}\nFill ONLY the '{fragment_id}' parameter. "
@@ -126,15 +131,29 @@ def build_director_scene_step_prompt(
     return "\n\n".join(parts) + "]"
 
 
-def build_lorebook_select_prompt(catalog: str, user_message: str, *, reasoning_on: bool = False) -> str:
-    """Build the standalone Agentic Lorebook selection request."""
+def build_lorebook_select_prompt(catalog: str, user_message: str) -> str:
+    """Build the standalone Agentic Lorebook selection request.
+
+    Opens with its own framing instead of ``DIRECTOR_PREAMBLE`` and never takes
+    ``REASONING_GUIDANCE``: their stance (creative, intentional, don't
+    overthink) is written for directing and nudges a lookup toward picking few
+    entries, while this step must catch every entry that applies.
+    """
     parts = [
-        DIRECTOR_PREAMBLE + (REASONING_GUIDANCE if reasoning_on else ""),
+        "[OOC: Pause to gather the lore the next reply needs.",
         (
-            "Call ONLY select_lorebook. From the catalog below, choose ONLY the entries relevant to the "
-            "current scene and the user's next message (quoted after the catalog); leave the selection "
-            "empty if none apply. Your selection fully controls activation of these entries; "
-            "keywords are relevance hints and do not activate entries automatically."
+            "Call ONLY select_lorebook. Check the catalog below entry by entry and select every entry that "
+            "bears on the scene: the conversation so far plus the user's next message (quoted after the "
+            "catalog). An entry bears on the scene when it covers:\n"
+            "- a character who is present, mentioned, or closely tied to someone present\n"
+            "- the current location, or the wider place it belongs to\n"
+            "- a faction, group, species, title, or role of anyone involved\n"
+            "- an object, ability, custom, rule, or phenomenon in use or referenced\n"
+            "- a past event or relationship being alluded to\n"
+            "- anything the user's next message introduces, asks about, or heads toward\n"
+            "Lore from earlier in the conversation counts while it is still in play. A left-out entry may be "
+            "missing when the next reply is written, while an extra one costs little, so include borderline "
+            "entries. Leave out only entries with no connection to the scene."
         ),
         catalog,
         f'User\'s next message:\n"""{user_message}"""',
