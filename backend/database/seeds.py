@@ -348,6 +348,8 @@ DEFAULT_SETTINGS: Settings = {
     "director_individual_speakers": 0,
     "state_entry_cap": 12,
     "state_turn_tag": "first",
+    "global_proxy_enabled": 0,
+    "global_proxy_url": "",
     "workflows_globally_enabled": 1,
 }
 

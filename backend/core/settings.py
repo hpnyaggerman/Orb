@@ -71,6 +71,8 @@ class _SettingsBase(ConnectionSettings):
     director_individual_speakers: ReadOnly[int]
     state_entry_cap: ReadOnly[int | None]
     state_turn_tag: ReadOnly[str]
+    global_proxy_enabled: ReadOnly[int]
+    global_proxy_url: ReadOnly[str]  # used by every outbound connection without a proxy of its own while the switch is on
     workflows_globally_enabled: ReadOnly[int]
 
 

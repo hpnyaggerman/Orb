@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator
 
 import httpx
 
-from ...toolkit import Settings, WorkflowInputError, WorkflowUnavailableError, get_settings, zonos_voice_server
+from ...toolkit import Settings, WorkflowInputError, WorkflowUnavailableError, get_settings, outbound_proxy, zonos_voice_server
 from .base import SpeakableChunk, SynthesisResult, TTSAdapter
 from .wav import pcm_duration_ms, pcm_to_wav, stitch_pcm, strip_header
 from .zonos_delivery import VOICE_CONTROLS, delivery_controls
@@ -133,7 +133,7 @@ async def enroll_clip(
     body = {"speaker_audio_base64": base64.b64encode(data).decode("ascii"), "speaker_audio_name": filename or None}
     async with _server(api_url, settings, enroll=True) as base:
         try:
-            async with httpx.AsyncClient(timeout=_ENROLL_TIMEOUT) as client:
+            async with httpx.AsyncClient(timeout=_ENROLL_TIMEOUT, proxy=outbound_proxy(base)) as client:
                 created = await client.post(f"{base}/v2/speakers", json=body, headers=headers)
                 if (refusal := _refusal(created)) is not None:
                     raise WorkflowInputError(f"ZONOS could not read this clip: {refusal}")
@@ -192,7 +192,7 @@ class ZonosAdapter(TTSAdapter):
         headers = _headers(api_key)
         async with _server(api_url, kwargs.get("settings")) as server:
             url = f"{server}/v2/generate"
-            async with httpx.AsyncClient(timeout=_SYNTH_TIMEOUT) as client:
+            async with httpx.AsyncClient(timeout=_SYNTH_TIMEOUT, proxy=outbound_proxy(url)) as client:
 
                 async def generate(text: str, controls: dict[str, float]) -> tuple[bytes, int]:
                     body = {**base, "text": text, **({"controls": controls} if controls else {})}

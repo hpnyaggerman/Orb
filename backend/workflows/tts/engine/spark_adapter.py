@@ -6,6 +6,7 @@ import logging
 
 import httpx
 
+from ...toolkit import outbound_proxy
 from .base import SpeakableChunk, SynthesisResult, TTSAdapter
 from .wav import pcm_duration_ms, pcm_to_wav, stitch_pcm, strip_header
 
@@ -48,7 +49,7 @@ class SparkTTSAdapter(TTSAdapter):
         url = f"{_base_url(api_url)}/v1/tts"
         voice = voice_id or DEFAULT_VOICE
 
-        async with httpx.AsyncClient(timeout=_SYNTH_TIMEOUT) as client:
+        async with httpx.AsyncClient(timeout=_SYNTH_TIMEOUT, proxy=outbound_proxy(url)) as client:
 
             async def speak(chunk: SpeakableChunk) -> tuple[bytes, int]:
                 response = await client.post(
@@ -80,7 +81,7 @@ class SparkTTSAdapter(TTSAdapter):
     async def list_voices(self, language: str = "", api_url: str = "", api_key: str | None = None, **kwargs) -> list[dict]:
         """Fetch presets from the sidecar; empty when it is not running."""
         try:
-            async with httpx.AsyncClient(timeout=_LIST_TIMEOUT) as client:
+            async with httpx.AsyncClient(timeout=_LIST_TIMEOUT, proxy=outbound_proxy(_base_url(api_url))) as client:
                 response = await client.get(
                     f"{_base_url(api_url)}/v1/voices",
                     params={"language": language} if language else None,

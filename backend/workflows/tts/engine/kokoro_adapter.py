@@ -6,6 +6,7 @@ import logging
 
 import httpx
 
+from ...toolkit import outbound_proxy
 from .base import SpeakableChunk, SynthesisResult, TTSAdapter
 from .wav import pcm_duration_ms, pcm_to_wav, silence_pcm, strip_header
 
@@ -64,7 +65,7 @@ class KokoroTTSAdapter(TTSAdapter):
         audio_parts: list[bytes] = []
         sample_rate = 24000
 
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with httpx.AsyncClient(timeout=60.0, proxy=outbound_proxy(url)) as client:
             for i, chunk in enumerate(text_chunks):
                 # Prepend silence for pause_before_ms
                 if chunk.pause_before_ms > 0 and i > 0:
@@ -100,7 +101,7 @@ class KokoroTTSAdapter(TTSAdapter):
         base_url = (api_url or "http://localhost:9200").rstrip("/")
 
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=10.0, proxy=outbound_proxy(base_url)) as client:
                 resp = await client.get(f"{base_url}/v1/voices")
                 resp.raise_for_status()
                 voices = resp.json()

@@ -29,6 +29,18 @@ class _PartialUpdate(BaseModel):
         return data
 
 
+def _checked_proxy(v: str | None) -> str | None:
+    """A proxy URL as stored: blank means none, and a set value must use a scheme httpx accepts (socks through httpx[socks])."""
+    if v is None:
+        return v
+    v = v.strip()
+    if not v:
+        return ""
+    if urlsplit(v).scheme.lower() not in ("http", "https", "socks5", "socks5h"):
+        raise ValueError("proxy URL must start with http://, https://, socks5://, or socks5h://")
+    return v
+
+
 class SettingsUpdate(_PartialUpdate):
     nullable_fields = frozenset({"active_persona_id", "active_endpoint_id", "agent_endpoint_id", "state_entry_cap"})
     # The connection (endpoint_url, api_key), model_name and hyperparameters (temperature, min_p, top_k, top_p,
@@ -92,6 +104,14 @@ class SettingsUpdate(_PartialUpdate):
     director_individual_speakers: bool | None = None
     state_entry_cap: int | None = Field(default=None, ge=1)
     state_turn_tag: Literal["first", "edit"] | None = None
+    global_proxy_enabled: bool | None = None
+    global_proxy_url: str | None = Field(default=None, max_length=500)
+
+    @field_validator("global_proxy_url")
+    @classmethod
+    def _validate_global_proxy_url(cls, v: str | None) -> str | None:
+        return _checked_proxy(v)
+
     inspector_open_states: dict | None = None
     workflows_globally_enabled: bool | None = None
     # Floor, not a formality: the cap is enforced by evicting on the next
@@ -169,16 +189,8 @@ class EndpointUpdate(_PartialUpdate):
     @field_validator("proxy")
     @classmethod
     def _validate_proxy(cls, v: str | None) -> str | None:
-        # Empty/blank means "no proxy". A set value must use a scheme httpx accepts (http/https, or socks5/socks5h via the
-        # httpx[socks] extra); reject anything else here so a typo fails at save time, not on every LLM turn.
-        if v is None:
-            return v
-        v = v.strip()
-        if not v:
-            return ""
-        if urlsplit(v).scheme.lower() not in ("http", "https", "socks5", "socks5h"):
-            raise ValueError("proxy URL must start with http://, https://, socks5://, or socks5h://")
-        return v
+        # Checked here so that a typo fails at save time, not on every LLM turn.
+        return _checked_proxy(v)
 
 
 # RFC 7230 token: the only characters a header name may contain. h11 rejects anything else when the request is sent, and that

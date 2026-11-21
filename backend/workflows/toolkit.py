@@ -35,6 +35,7 @@ from ..core import (
     workflow_state_lock,
 )
 from ..core.domain_types import AgentLane, CastMember, TurnCast
+from ..core.outbound import outbound_proxy
 from ..core.settings import Settings
 from ..core.text_segmentation import (
     CLOSE_QUOTES,
@@ -218,6 +219,7 @@ __all__ = [
     "get_workflow_attachment_by_id",
     "get_workflow_character_state",
     "get_workflow_config",
+    "outbound_proxy",
     "get_workflow_message_state",
     "get_workflow_state",
     "gpu_swap_support",

@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
-from ..database import close_wal_anchor, current_db_path, init_db, open_wal_anchor
+from ..database import close_wal_anchor, current_db_path, get_settings, init_db, open_wal_anchor
 from ..features import slop_suggestions
 from ..features.cards import http_session as card_http_session
 from ..features.presets import schema_safety_problems as preset_schema_safety_problems
@@ -33,6 +33,8 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     migrated = await init_db()
+    # Read once so that the global proxy is in force before anything connects out.
+    await get_settings()
     db_path = current_db_path()
     # Reclaim pages from rebuild migrations or accumulated deletions. Gate VACUUM
     # to avoid rewriting on ordinary boots; before yield, no request holds a connection.

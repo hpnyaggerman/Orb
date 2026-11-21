@@ -6,6 +6,7 @@ import logging
 
 import httpx
 
+from ...toolkit import outbound_proxy
 from .base import SpeakableChunk, SynthesisResult, TTSAdapter
 
 logger = logging.getLogger(__name__)
@@ -49,7 +50,7 @@ class FishSpeechAdapter(TTSAdapter):
         temp = max(0.1, min(1.0, 0.8 / max(rate, 0.1)))
         body["temperature"] = round(temp, 2)
 
-        async with httpx.AsyncClient(timeout=300) as client:
+        async with httpx.AsyncClient(timeout=300, proxy=outbound_proxy(url)) as client:
             resp = await client.post(url, json=body, headers=headers)
             resp.raise_for_status()
 
@@ -65,7 +66,7 @@ class FishSpeechAdapter(TTSAdapter):
             headers["Authorization"] = f"Bearer {api_key}"
 
         try:
-            async with httpx.AsyncClient(timeout=10) as client:
+            async with httpx.AsyncClient(timeout=10, proxy=outbound_proxy(base_url)) as client:
                 resp = await client.get(f"{base_url}/v1/references/list", headers=headers)
                 if resp.status_code == 200:
                     data = resp.json()

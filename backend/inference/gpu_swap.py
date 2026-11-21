@@ -16,6 +16,8 @@ from urllib.parse import quote
 
 import httpx
 
+from ..core.outbound import outbound_proxy
+
 logger = logging.getLogger(__name__)
 
 _ServerKind = Literal[
@@ -178,7 +180,7 @@ async def probe(
     cached = _kinds.get(root)
     if not fresh and cached is not None and time.monotonic() - cached[0] < KIND_TTL:
         return cached[1]
-    async with _client(headers, proxy) as client:
+    async with _client(headers, outbound_proxy(root, proxy)) as client:
         answered, kind = await _detect(client, root)
     if answered:
         _kinds[root] = (time.monotonic(), kind)
@@ -488,7 +490,7 @@ async def _comfy_free(url: str, api_key: str = "", *, queue_cap: float = 180.0) 
     """
     url = url.rstrip("/")
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-    async with _client(headers, None) as client:
+    async with _client(headers, outbound_proxy(url)) as client:
         try:
             baseline = await _vram_free(client, url)
             resp = await client.post(f"{url}/free", json={"unload_models": True, "free_memory": True})
@@ -662,7 +664,7 @@ async def _start_comfy(plan: SwapPlan, host: LlmTarget, notify: Notify | None) -
     await _notify(notify, "starting")
     logger.info("gpu swap: starting ComfyUI (%s) through llama-swap at %s", plan.comfy_model, host.root)
     headers = {"Authorization": f"Bearer {plan.comfy_key}"} if plan.comfy_key else {}
-    async with _client(headers, None, _LOAD_TIMEOUT) as client:
+    async with _client(headers, outbound_proxy(plan.comfy_url), _LOAD_TIMEOUT) as client:
         try:
             (await client.get(f"{plan.comfy_url}/system_stats")).raise_for_status()
         except httpx.HTTPError as exc:

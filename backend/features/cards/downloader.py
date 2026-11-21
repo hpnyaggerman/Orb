@@ -17,12 +17,15 @@ from http.cookiejar import CookieJar, DefaultCookiePolicy
 import httpx
 from fastapi import HTTPException
 
+from ...core.outbound import outbound_proxy
 from ...database.models import CardSourceAuth
 from . import parsing
 
 logger = logging.getLogger(__name__)
 
 _http_client: httpx.AsyncClient | None = None
+# Shared clients behind the global proxy, by its address; a changed address adds one, and all close at shutdown.
+_proxied_clients: dict[str, httpx.AsyncClient] = {}
 _PAGE_COUNT_TTL = 300
 _PAGE_COUNT_LIMIT = 256
 _page_counts: OrderedDict[tuple[str, str, str], tuple[int, float]] = OrderedDict()
@@ -35,31 +38,44 @@ class _NoCookies(DefaultCookiePolicy):
         return False
 
 
+def _shared_client(proxy: str | None = None) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        follow_redirects=True,
+        cookies=CookieJar(policy=_NoCookies()),
+        limits=httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=60),
+        proxy=proxy,
+    )
+
+
 @asynccontextmanager
 async def http_session():
     """Reuse card-site connections for the app lifespan, closing them at shutdown."""
     global _http_client
-    async with httpx.AsyncClient(
-        follow_redirects=True,
-        cookies=CookieJar(policy=_NoCookies()),
-        limits=httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=60),
-    ) as client:
+    async with _shared_client() as client:
         _http_client = client
         try:
             yield
         finally:
             _http_client = None
             _page_counts.clear()
+            for proxied in _proxied_clients.values():
+                await proxied.aclose()
+            _proxied_clients.clear()
 
 
 @asynccontextmanager
-async def _client():
-    """Standalone imports/tests also work without an application lifespan."""
-    if _http_client is not None:
+async def _client(url: str):
+    """The client for a fetch of *url*. Standalone imports/tests also work without an application lifespan."""
+    proxy = outbound_proxy(url)
+    if _http_client is None:
+        async with httpx.AsyncClient(follow_redirects=True, proxy=proxy) as client:
+            yield client
+    elif proxy is None:
         yield _http_client
     else:
-        async with httpx.AsyncClient(follow_redirects=True) as client:
-            yield client
+        if proxy not in _proxied_clients:
+            _proxied_clients[proxy] = _shared_client(proxy)
+        yield _proxied_clients[proxy]
 
 
 def _page_key(source: str, q: str, token: str | None) -> tuple[str, str, str]:
@@ -190,7 +206,7 @@ async def _fetch(
 ) -> httpx.Response:
     """GET url, mapping transport/status failures to HTTP 502 with *what* as the detail; *missing_ok* hands a 404 back."""
     try:
-        async with _client() as client:
+        async with _client(url) as client:
             resp = await client.get(url, params=params, headers=headers, timeout=timeout)
             if not (missing_ok and resp.status_code == 404):
                 resp.raise_for_status()
@@ -293,7 +309,7 @@ async def _fetch_avatar(avatar_url: object, source_label: str) -> tuple[str | No
     if not (isinstance(avatar_url, str) and avatar_url.startswith(("http://", "https://"))):
         return None, None, b""
     try:
-        async with _client() as client:
+        async with _client(avatar_url) as client:
             a = await client.get(avatar_url, timeout=30)
             a.raise_for_status()
             mime = (a.headers.get("content-type") or "image/png").split(";")[0] or "image/png"
@@ -397,7 +413,7 @@ async def _chub_expression_pack(full_path: str) -> dict | None:
     """
     url = f"https://api.chub.ai/api/characters/{full_path}?full=true"
     try:
-        async with _client() as client:
+        async with _client(url) as client:
             resp = await client.get(url, timeout=15, headers=_CHUB_SITE_HEADERS)
             resp.raise_for_status()
             node = resp.json().get("node") or {}
@@ -667,7 +683,7 @@ def _bearer(token: str | None) -> dict | None:
 async def _account_call(method: str, url: str, *, what: str, **kwargs) -> tuple[int, dict]:
     """Send one account request and return ``(status, JSON object or {})``; refusals are the caller's to read, not raised."""
     try:
-        async with _client() as client:
+        async with _client(url) as client:
             resp = await client.request(method, url, timeout=20, follow_redirects=False, **kwargs)
     except httpx.HTTPError as e:
         logger.exception("%s", what)

@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from ...toolkit import outbound_proxy
 from .base import SpeakableChunk, SynthesisResult, TTSAdapter
 
 logger = logging.getLogger(__name__)
@@ -86,7 +87,7 @@ class OpenAISpeechAdapter(TTSAdapter):
             "speed": rate,
         }
 
-        async with httpx.AsyncClient(timeout=300) as client:
+        async with httpx.AsyncClient(timeout=300, proxy=outbound_proxy(url)) as client:
             resp = await client.post(url, json=body, headers=headers)
             resp.raise_for_status()
 
@@ -116,7 +117,7 @@ class OpenAISpeechAdapter(TTSAdapter):
         openai = _is_openai(base_url)
 
         try:
-            async with httpx.AsyncClient(timeout=10) as client:
+            async with httpx.AsyncClient(timeout=10, proxy=outbound_proxy(base_url)) as client:
                 resp = await client.get(f"{base_url}/v1/models", headers=headers)
                 resp.raise_for_status()
                 data = resp.json()

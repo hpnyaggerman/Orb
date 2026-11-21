@@ -91,6 +91,14 @@ function renderSettings() {
     <div id="expression-playback-settings" class="expression-settings"><div class="tool-card-desc">Loading…</div></div>
     ${divider("Local ML")}
     <div id="local-ml-section"><div class="tool-card-desc">Loading…</div></div>
+    ${divider("Network")}
+    ${toggleCard(
+      S.globalProxyEnabled,
+      "Global proxy",
+      'data-setting-toggle="globalProxyEnabled"',
+      `<div class="tool-card-desc">Send outbound connections through one proxy. A connection with a proxy of its own keeps it; addresses on this machine or your local network connect directly.</div>
+      <div class="field" style="margin-top:8px" data-setting-stop><input id="global-proxy-url" type="text" value="${escAttr(S.globalProxyUrl)}" placeholder="socks5://127.0.0.1:1080" autocomplete="off" data-wf-action="settings:globalProxyUrl" data-wf-on="change"></div>`,
+    )}
     ${divider("Password")}
     <div id="access-settings"><div class="tool-card-desc">Loading…</div></div>
     ${divider("Data")}
@@ -154,6 +162,7 @@ const SETTING_TOGGLES = {
   inspectorInline: "inspector_inline",
   showMoodInjection: "show_mood_injection",
   preventPromptOverrides: "prevent_prompt_overrides",
+  globalProxyEnabled: "global_proxy_enabled",
 };
 
 function wireSettingsToggles(el) {
@@ -462,6 +471,16 @@ async function saveLengthGuardConfig() {
   } catch (_e) {
     toast("Failed to save length guard config", true);
   }
+}
+
+async function saveGlobalProxyUrl(el) {
+  const url = el.value.trim();
+  if (url && !/^(https?|socks5h?):\/\/[^\s/]+/i.test(url)) {
+    toast("The proxy must start with http://, https://, socks5:// or socks5h:// and name a host", true);
+    renderSettings();
+    return;
+  }
+  await persistSettings({ global_proxy_url: url }, renderSettings);
 }
 
 async function saveStateEntryCap(el) {
@@ -1115,6 +1134,7 @@ function saveToolFlag(id, on) {
 }
 
 registerActions("settings", {
+  globalProxyUrl: (el) => saveGlobalProxyUrl(el),
   theme: (el) => applyTheme(el.value),
   accessPasswordKey: (_el, e) => e.key === "Enter" && setAccessPassword(),
   accessPasswordSet: () => setAccessPassword(),

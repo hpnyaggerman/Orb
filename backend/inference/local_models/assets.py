@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 
+from ...core.outbound import public_proxy
 from .catalog import MODELS, ModelFileSpec, ModelVariantSpec
 
 #: Extensions ``prune_stale`` is allowed to delete. Every artifact the catalog
@@ -160,11 +161,33 @@ def _verify(path: str, expected: str) -> None:
     )
 
 
+# The proxy the hub library's shared client was last built for; None while the library's own default client stands.
+_hub_proxy: str | None = None
+
+
+def _route_hub_downloads(hub) -> None:
+    """Build the hub library's HTTP client for the global proxy in force.
+
+    The library takes no proxy per call; a client factory is the way its documentation names for one. The factory builds the
+    client the library has now, same class, hooks, redirects and timeout, with the proxy in force, and replacing the factory
+    makes the library drop the client it had.
+    """
+    global _hub_proxy
+    proxy = public_proxy()
+    if proxy == _hub_proxy:
+        return
+    current = hub.get_session()
+    make, hooks, redirects, timeout = type(current), dict(current.event_hooks), current.follow_redirects, current.timeout
+    hub.set_client_factory(lambda: make(event_hooks=hooks, follow_redirects=redirects, timeout=timeout, proxy=proxy))
+    _hub_proxy = proxy
+
+
 def _fetch(repo_id: str, path: str, revision: str, local_name: str, sha256: str) -> None:
     """One file into ``data/models/<local_name>``, flattened and checked."""
-    from huggingface_hub import hf_hub_download  # noqa: PLC0415 -- deferred
+    import huggingface_hub  # noqa: PLC0415 -- deferred
 
-    got = hf_hub_download(repo_id=repo_id, filename=path, revision=revision, local_dir=model_dir())
+    _route_hub_downloads(huggingface_hub)
+    got = huggingface_hub.hf_hub_download(repo_id=repo_id, filename=path, revision=revision, local_dir=model_dir())
     flat = os.path.join(model_dir(), local_name)
     if os.path.normpath(got) != os.path.normpath(flat):
         os.replace(got, flat)  # hf mirrors the repo's own gguf//GGUF/ nesting; we don't keep it

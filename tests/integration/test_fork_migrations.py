@@ -38,6 +38,7 @@ _SHIPPED = (
     "8004_endpoint_names",
     "8005_fragment_profile",
     "8006_state_curation",
+    "8007_global_proxy",
 )
 
 

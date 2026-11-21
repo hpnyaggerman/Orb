@@ -97,6 +97,9 @@ PRESERVED_COLUMNS: dict[str, tuple[str, ...]] = {
         "card_source_auth",
         # The search server is one this machine reaches; another machine's address would point nowhere.
         "searxng_url",
+        # The proxy is one this machine reaches; another machine's switch and address would point nowhere.
+        "global_proxy_enabled",
+        "global_proxy_url",
     )
 }
 

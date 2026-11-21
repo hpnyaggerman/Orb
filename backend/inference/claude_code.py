@@ -12,8 +12,10 @@ import uuid
 from collections.abc import AsyncIterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..core.llm_types import CompletionEvent, CompletionMessage, ToolCall
+from ..core.outbound import public_proxy
 from .client import AbortToken, LLMClient
 
 ENDPOINT = "claude-code://local"
@@ -65,6 +67,15 @@ def _child_env() -> dict[str, str]:
             "DO_NOT_TRACK": "1",
         }
     )
+    proxy = public_proxy()
+    if proxy:
+        # The CLI opens its own connections. It reads the standard proxy variables and speaks to http(s) proxies only, so
+        # behind a SOCKS proxy it is refused rather than left to connect directly.
+        if urlsplit(proxy).scheme.lower() not in ("http", "https"):
+            raise ClaudeCodeError(
+                "Claude Code cannot use a SOCKS proxy, and the global proxy is one. Set an http:// or https:// proxy to use it."
+            )
+        env.update({"HTTPS_PROXY": proxy, "HTTP_PROXY": proxy})
     return env
 
 

@@ -12,6 +12,7 @@ import httpx
 
 from ..core.domain_types import AgentLane
 from ..core.llm_types import CompletionDone, CompletionEvent, CompletionMessage, ParsedToolCall, ReasoningReplay
+from ..core.outbound import outbound_proxy
 from ..core.settings import Settings
 from ..core.utils import match_folded
 from . import anthropic, endpoint_profiles, gpu_swap, prompt_cache, text_completion
@@ -301,9 +302,9 @@ class LLMClient:
         # "chat" = OpenAI-compatible /chat/completions; "text" = llama.cpp's native /apply-template + /completion transport
         # (byte-level prompt control). See text_completion.py and _complete_text.
         self.completion_mode = completion_mode
-        # Empty string (the settings default = "no proxy") normalizes to None so
-        # httpx connects directly; httpx rejects "" as a proxy URL.
-        self.proxy = proxy or None
+        # The endpoint's own proxy when it is filled, else the global one for an address beyond this machine and its
+        # network. None connects directly; httpx rejects "" as a proxy URL.
+        self.proxy = outbound_proxy(self.base_url, proxy)
         # Parsed once here rather than on every request.
         self.extra_headers = _parse_extra_headers(extra_headers)
         self.extra_body = _parse_extra_body(extra_body)

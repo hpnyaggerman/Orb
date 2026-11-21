@@ -4,6 +4,7 @@ import json
 from collections.abc import Mapping
 from typing import Any, cast
 
+from ...core.outbound import set_global_proxy
 from ...core.settings import ConnectionSettings, Settings
 from ..connection import build_set_clause, get_db, select_rows
 from ..models import CardSourceAuth
@@ -77,6 +78,7 @@ async def get_settings() -> Settings:
     async with get_db() as db:
         rows = list(await db.execute_fetchall("SELECT * FROM settings WHERE id = 1"))
         if not rows:
+            set_global_proxy("")
             return DEFAULT_SETTINGS
         s = dict(rows[0])
         s["enabled_tools"] = json.loads(s.get("enabled_tools") or "{}")
@@ -175,6 +177,8 @@ async def get_settings() -> Settings:
         for field in ("reasoning_effort", "reasoning_effort_param", "reasoning_effort_value", "extra_headers", "extra_body"):
             s.setdefault(field, "")
             s.setdefault(f"agent_{field}", s[field])
+        # The row is the truth; the kernel keeps a copy so that every layer can ask which proxy a connection uses.
+        set_global_proxy(str(s.get("global_proxy_url") or "") if s.get("global_proxy_enabled") else "")
         return cast(Settings, s)
 
 
@@ -295,6 +299,8 @@ async def update_settings(data: dict) -> Settings:
             "director_individual_speakers",
             "state_entry_cap",
             "state_turn_tag",
+            "global_proxy_enabled",
+            "global_proxy_url",
             "inspector_open_states",
             "workflows_globally_enabled",
             # The artifact cache's size cap. Editable so artifacts self-trim at a size the user picked; the LRU-3 eviction that

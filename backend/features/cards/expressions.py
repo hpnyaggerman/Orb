@@ -11,6 +11,7 @@ from collections.abc import Mapping
 
 import httpx
 
+from ...core.outbound import public_proxy
 from ...inference.local_ml import GO_EMOTIONS  # dep-free tuple; no llama import
 
 logger = logging.getLogger(__name__)
@@ -81,7 +82,7 @@ async def fetch_embedded_expressions(card_dict: Mapping[str, object]) -> dict[st
     if not pack:
         return {}
     try:
-        async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=20, follow_redirects=True, proxy=public_proxy()) as client:
             zip_url = pack.get("compressed")
             if isinstance(zip_url, str) and zip_url.startswith("https://"):
                 downloaded = await _fetch_limited(client, zip_url, _MAX_PACK)

@@ -12,6 +12,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from ..core.outbound import outbound_proxy
 from .client import AbortToken
 from .errors import llm_call_error
 
@@ -230,7 +231,7 @@ class DecisionClient:
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
-        self.proxy = proxy or None
+        self.proxy = outbound_proxy(url, proxy)
 
     async def decide(
         self,

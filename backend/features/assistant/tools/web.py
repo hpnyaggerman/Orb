@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import Field
 
+from ....core.outbound import outbound_proxy, public_proxy
 from ....core.settings import Settings
 from ..contracts import MAX_RESULT_CHARS, AssistantTool, ToolArguments, ToolFailure, ToolOutput, ToolSet, encode_result
 from .reads import text_page
@@ -128,6 +129,12 @@ async def _refuse_private(request: httpx.Request) -> None:
     url = request.url
     if url.scheme not in ("http", "https") or not url.host:
         raise ToolFailure("Only http and https addresses can be read.")
+    if public_proxy():
+        # With the global proxy on, the name is not looked up here: that DNS query would go out directly, around the proxy.
+        # The proxy resolves it instead. What the address itself shows to be local is still refused.
+        if outbound_proxy(str(url)) is None:
+            raise ToolFailure(f"{url.host} is a private address, which this tool does not read.")
+        return
     try:
         found = await asyncio.get_running_loop().getaddrinfo(url.host, None)
     except OSError:
@@ -137,16 +144,17 @@ async def _refuse_private(request: httpx.Request) -> None:
             raise ToolFailure(f"{url.host} is a private address, which this tool does not read.")
 
 
-def _client(*, pages: bool) -> httpx.AsyncClient:
+def _client(*, pages: bool, target: str) -> httpx.AsyncClient:
     """The client for one call: a page fetch follows redirects and checks every hop; the search goes to the user's own server."""
     if not pages:
-        return httpx.AsyncClient(timeout=_TIMEOUT_S)
+        return httpx.AsyncClient(timeout=_TIMEOUT_S, proxy=outbound_proxy(target))
     return httpx.AsyncClient(
         timeout=_TIMEOUT_S,
         headers=_HEADERS,
         follow_redirects=True,
         max_redirects=_MAX_REDIRECTS,
         event_hooks={"request": [_refuse_private]},
+        proxy=outbound_proxy(target),
     )
 
 
@@ -156,7 +164,7 @@ async def _fetch(url: str) -> tuple[str, str]:
         return _pages[url]
     host = urlsplit(url).hostname or url
     try:
-        async with _client(pages=True) as client, client.stream("GET", url) as response:
+        async with _client(pages=True, target=url) as client, client.stream("GET", url) as response:
             if response.status_code != 200:
                 raise ToolFailure(f"{host} answered HTTP {response.status_code} and gave no page. Try another result.")
             kind = response.headers.get("content-type", "").split(";")[0].strip().lower()
@@ -191,7 +199,7 @@ async def _fetch(url: str) -> tuple[str, str]:
 
 async def _search(base: str, query: str) -> list[dict[str, Any]]:
     try:
-        async with _client(pages=False) as client:
+        async with _client(pages=False, target=base) as client:
             response = await client.get(f"{base}/search", params={"q": query, "format": "json"})
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise ToolFailure(f"The SearXNG server at {base} could not be reached ({type(exc).__name__}).") from None

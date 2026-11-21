@@ -6,6 +6,7 @@ import logging
 
 import httpx
 
+from ...toolkit import outbound_proxy
 from .base import SpeakableChunk, SynthesisResult, TTSAdapter
 
 logger = logging.getLogger(__name__)
@@ -45,7 +46,7 @@ class ElevenLabsAdapter(TTSAdapter):
             "voice_settings": {"stability": 0.5, "similarity_boost": 0.75, "style": 0.0, "use_speaker_boost": True},
         }
 
-        async with httpx.AsyncClient(timeout=120) as client:
+        async with httpx.AsyncClient(timeout=120, proxy=outbound_proxy(url)) as client:
             resp = await client.post(url, json=body, headers=headers)
             resp.raise_for_status()
 
@@ -57,7 +58,7 @@ class ElevenLabsAdapter(TTSAdapter):
         if not api_key:
             return []
 
-        async with httpx.AsyncClient(timeout=30) as client:
+        async with httpx.AsyncClient(timeout=30, proxy=outbound_proxy(_API_BASE)) as client:
             resp = await client.get(f"{_API_BASE}/v1/voices", headers={"xi-api-key": api_key})
             resp.raise_for_status()
 

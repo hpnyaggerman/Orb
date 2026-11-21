@@ -14,6 +14,7 @@ from urllib.parse import quote
 
 import httpx
 
+from ...toolkit import outbound_proxy
 from ..config import MIME_EXTENSIONS
 from .contracts import ImageGenerationError, ImageResult, ProgressCallback, emit
 from .display_encode import shrink_for_display
@@ -126,7 +127,13 @@ class ComfyClient:
         self.transport = transport
 
     def _http(self, timeout: float) -> httpx.AsyncClient:
-        return httpx.AsyncClient(base_url=self.api_url, headers=self.headers, timeout=timeout, transport=self.transport)
+        return httpx.AsyncClient(
+            base_url=self.api_url,
+            headers=self.headers,
+            timeout=timeout,
+            transport=self.transport,
+            proxy=outbound_proxy(self.api_url),
+        )
 
     async def _json(self, method: str, path: str, *, timeout: float = 15.0, json_body: Any = None) -> Any:
         try:

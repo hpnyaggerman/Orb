@@ -11,6 +11,7 @@ from typing import Any
 
 import httpx
 
+from ...toolkit import outbound_proxy
 from .contracts import ImageGenerationError
 from .display_encode import shrink_for_display
 from .image_bytes import MAX_IMAGE_BYTES, image_mime
@@ -140,8 +141,8 @@ class OpenAIImageClient:
         self.label = label
         self.timeout = timeout
         self.transport = transport
-        # "" is the stored default (no proxy) and must reach httpx as None: it rejects "" as a proxy URL.
-        self.proxy = proxy or None
+        # The connection's own proxy when it is filled, else the global one. None connects directly; httpx rejects "".
+        self.proxy = outbound_proxy(self.base_url, proxy)
 
     def _http(self, timeout: float) -> httpx.AsyncClient:
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}

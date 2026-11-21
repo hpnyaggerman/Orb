@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import platform
-import shutil
 import sys
 import tarfile
-import urllib.request
 import zipfile
 from pathlib import Path
+
+import httpx
+
+from ...core.outbound import outbound_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -52,11 +53,21 @@ def executable(path: Path) -> bool:
     return path.suffix.lower() in {s.strip().lower() for s in suffixes if s.strip()}
 
 
+def _fetching(url: str, timeout: float) -> httpx.Client:
+    """The client for one fetch of *url*; GitHub answers a release asset with a redirect to its store."""
+    return httpx.Client(timeout=timeout, follow_redirects=True, proxy=outbound_proxy(url))
+
+
 def github_api(url: str, user_agent: str):
     """One GitHub API document."""
-    request = urllib.request.Request(url, headers={"User-Agent": user_agent, "Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(request, timeout=30) as response:  # nosec B310 -- fixed https host
-        return json.load(response)
+    try:
+        with _fetching(url, 30) as client:
+            response = client.get(url, headers={"User-Agent": user_agent, "Accept": "application/vnd.github+json"})
+            response.raise_for_status()
+            return response.json()
+    except httpx.HTTPError as exc:
+        # Callers treat a failed fetch as the OSError the standard library raised for one.
+        raise OSError(f"{url} could not be read: {exc}") from exc
 
 
 def download_asset(release: dict, wanted: str, into: Path, user_agent: str) -> Path:
@@ -67,9 +78,15 @@ def download_asset(release: dict, wanted: str, into: Path, user_agent: str) -> P
         raise RuntimeMissing(f"{release['tag_name']} does not publish {wanted}. It publishes: {published}")
     logger.info("Fetching %s (%.0f MB)", wanted, asset.get("size", 0) / 1e6)
     archive = into / wanted
-    request = urllib.request.Request(asset["browser_download_url"], headers={"User-Agent": user_agent})
-    with urllib.request.urlopen(request, timeout=120) as response, open(archive, "wb") as fh:  # nosec B310 -- github release URL
-        shutil.copyfileobj(response, fh)
+    url = asset["browser_download_url"]
+    try:
+        with _fetching(url, 120) as client, client.stream("GET", url, headers={"User-Agent": user_agent}) as response:
+            response.raise_for_status()
+            with open(archive, "wb") as fh:
+                for chunk in response.iter_bytes():
+                    fh.write(chunk)
+    except httpx.HTTPError as exc:
+        raise OSError(f"{wanted} could not be downloaded: {exc}") from exc
     return archive
 
 
