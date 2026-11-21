@@ -12,6 +12,8 @@ import {
   scopeClassName,
   scopeDataAttr,
 } from "./message_css.js";
+import { loadableUrl, siteOf, sourceOf } from "./remote_media.js";
+import { S } from "./state.js";
 import { formatProse, formatProseWithDiff } from "./utils.js";
 import DOMPurify from "./vendor/purify.js";
 
@@ -224,8 +226,10 @@ const SANITIZE_CONFIG = {
 };
 
 // Sanitising is synchronous, so the hooks read this render's CSS context here: the message's scope, the sheet's rename
-// table, and whether any inline style survived -- which decides whether the containment wrapper is needed.
-let _css = { scope: "", names: emptyNames(), used: false };
+// table, and whether any inline style survived -- which decides whether the containment wrapper is needed. `loadable`
+// is this render's rule for what may load in place of an address (see `finish`); between renders nothing outside may.
+const insideOnly = (url) => loadableUrl(url, false);
+let _css = { scope: "", names: emptyNames(), used: false, loadable: insideOnly };
 
 let _hooksInstalled = false;
 
@@ -251,7 +255,7 @@ function installHooks() {
       node.setAttribute("target", "_blank");
       node.setAttribute("rel", "noopener noreferrer");
     }
-    // Remote media is allowed, but should not send a referrer or preload.
+    // A followed link sends no referrer, and media does not load ahead of being played.
     if (tag === "A" || tag === "AREA" || tag === "IMG") {
       node.setAttribute("referrerpolicy", "no-referrer");
     }
@@ -261,6 +265,7 @@ function installHooks() {
     } else if (tag === "AUDIO" || tag === "VIDEO") {
       node.setAttribute("preload", "none");
     }
+    holdOutsideLoads(node, tag);
   });
 
   DOMPurify.addHook("uponSanitizeAttribute", (_node, data) => {
@@ -270,7 +275,7 @@ function installHooks() {
       return;
     }
     if (data.attrName === "style") {
-      data.attrValue = data.attrValue ? filterDeclarations(data.attrValue, _css.scope, _css.names) : "";
+      data.attrValue = data.attrValue ? filterDeclarations(data.attrValue, _css.scope, _css.names, _css.loadable) : "";
       if (data.attrValue) _css.used = true;
       else data.keepAttr = false;
       return;
@@ -309,6 +314,51 @@ function scopeClassAttr(token) {
   return scopeClassName(token);
 }
 
+// -- Outside addresses ---------------------------------------------------------
+// The browser fetches nothing from another site for a message. An address an element would load is replaced by this
+// server's copy of it, or taken away while outside content is switched off. A link keeps its address: it is followed
+// only on a click.
+
+// Attributes whose address the browser loads without being asked.
+const LOADED_ATTRS = new Set(["src", "poster", "href", "xlink:href"]);
+const URL_FUNCTION_RE = /url\(\s*(['"]?)([^'")]*)\1\s*\)/gi;
+
+function holdOutsideLoads(node, tag) {
+  if (!node.attributes) return;
+  const link = tag === "A" || tag === "AREA";
+  for (const attr of Array.from(node.attributes)) {
+    const name = attr.name.toLowerCase();
+    if (LOADED_ATTRS.has(name)) {
+      if (link && name.endsWith("href")) continue;
+      const to = _css.loadable(attr.value);
+      if (to === null) node.removeAttributeNode(attr);
+      else attr.value = to;
+    } else if (name !== "style") {
+      // An SVG paint or filter reference such as `fill="url(...)"`: kept only when it points inside this message.
+      for (const match of attr.value.matchAll(URL_FUNCTION_RE)) {
+        const address = match[2].trim();
+        if (_css.loadable(address) !== address) {
+          node.removeAttributeNode(attr);
+          break;
+        }
+      }
+    }
+  }
+}
+
+/** Say once per message what was not loaded. */
+function outsideNote(blocked) {
+  let count = 0;
+  for (const n of blocked.values()) count += n;
+  const sites = [...blocked.keys()].filter(Boolean);
+  const from = sites.length ? ` from ${sites.slice(0, 3).join(", ")}${sites.length > 3 ? " and others" : ""}` : "";
+  const note = document.createElement("div");
+  note.className = "msg-outside-note";
+  // Shown through CSS `content`, so that the words are no part of the message's text for whatever reads its prose.
+  note.dataset.note = `${count} outside ${count === 1 ? "item" : "items"}${from} not loaded. Settings > Network allows outside content.`;
+  return note;
+}
+
 // -- Card CSS ------------------------------------------------------------------
 // message_css.js owns the policy; this half only has to give it the message's scope and hand the same rename table to
 // the sheet and to the style attributes.
@@ -316,7 +366,7 @@ function scopeClassAttr(token) {
 const CUSTOM_STYLE_RE = /<custom-style>([^<]*)<\/custom-style>/gi;
 
 /** Pull the encoded sheets out before sanitising, so inline styles see those names. */
-function compileMessageCss(html, scope) {
+function compileMessageCss(html, scope, loadable) {
   // Most messages carry no sheet at all, and this runs on every streaming frame.
   if (!html.includes("<custom-style>")) return compileCss("", scope);
   let source = "";
@@ -327,7 +377,7 @@ function compileMessageCss(html, scope) {
       // A payload formatProse did not write; there is nothing to recover from it.
     }
   }
-  return compileCss(source, scope);
+  return compileCss(source, scope, loadable);
 }
 
 /** Replace the encoded custom styles with the one compiled sheet. */
@@ -438,6 +488,8 @@ const _RENDER_CACHE_MAX_CHARS = 4 * 1024 * 1024;
 // Oversized messages do not evict the conversation cache.
 const _RENDER_CACHE_MAX_ENTRY = 256 * 1024;
 let _renderCacheChars = 0;
+// A cached render carries the rule for outside content it was made under, so the cache starts over when that changes.
+let _cacheOutside = false;
 
 function cacheGet(source) {
   const hit = _renderCache.get(source);
@@ -483,10 +535,19 @@ function wrapTables(root) {
 
 function finish(html, scope) {
   installHooks();
+  // What this render may load in place of an address: the address itself inside the app, this server's copy of an outside
+  // one while outside content is allowed, nothing otherwise. Each address refused is counted by its site for the note.
+  const allowOutside = S.messageRemoteContent;
+  const blocked = new Map();
+  const loadable = (url) => {
+    const to = loadableUrl(url, allowOutside);
+    if (to === null) blocked.set(siteOf(url), (blocked.get(siteOf(url)) || 0) + 1);
+    return to;
+  };
   // The sheet is compiled first: its rename table has to be in hand before the
   // sanitiser reaches a `style` attribute that names one of the sheet's fonts.
-  const sheet = compileMessageCss(html, scope);
-  _css = { scope, names: sheet.names, used: false };
+  const sheet = compileMessageCss(html, scope, loadable);
+  _css = { scope, names: sheet.names, used: false, loadable };
   let fragment;
   let inlineStyled = false;
   try {
@@ -494,7 +555,7 @@ function finish(html, scope) {
     fragment = document.adoptNode(DOMPurify.sanitize(html, SANITIZE_CONFIG));
   } finally {
     inlineStyled = _css.used;
-    _css = { scope: "", names: emptyNames(), used: false };
+    _css = { scope: "", names: emptyNames(), used: false, loadable: insideOnly };
   }
   applyCustomStyles(fragment, sheet.css);
   restoreCodeBlockChrome(fragment);
@@ -508,6 +569,13 @@ function finish(html, scope) {
     while (fragment.firstChild) box.appendChild(fragment.firstChild);
     fragment.appendChild(box);
   }
+  if (blocked.size) {
+    // A Markdown picture that was not loaded still shows where it leads.
+    for (const img of fragment.querySelectorAll("img.msg-image:not([src])")) {
+      img.alt ||= img.closest("a")?.getAttribute("href") || "";
+    }
+    fragment.appendChild(outsideNote(blocked));
+  }
   return serialize(fragment);
 }
 
@@ -518,6 +586,11 @@ export function renderMessageHtml(text, { streaming = false, scope = null } = {}
   if (!source) return "";
   // A streaming bubble owns a stable scope: hashing its growing source would rename every keyframe on every token,
   // restarting even retained DOM nodes. Custom scopes must not read or populate the source-only render cache.
+  if (_cacheOutside !== S.messageRemoteContent) {
+    _renderCache.clear();
+    _renderCacheChars = 0;
+    _cacheOutside = S.messageRemoteContent;
+  }
   const cached = scope === null ? cacheGet(source) : undefined;
   if (cached !== undefined) return cached;
   const html = finish(formatProse(escapeUnknownTags(source)), scope ?? cssScope(source));
@@ -565,7 +638,7 @@ export function initMessageHtmlActions() {
       if (!(img instanceof HTMLImageElement) || !img.classList.contains("msg-image")) return;
       const broken = document.createElement("span");
       broken.className = "msg-image-broken";
-      broken.textContent = img.src;
+      broken.textContent = sourceOf(img.src);
       img.replaceWith(broken);
     },
     true,

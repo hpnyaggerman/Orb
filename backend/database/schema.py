@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS settings (
     state_turn_tag TEXT NOT NULL DEFAULT 'first',
     global_proxy_enabled INTEGER NOT NULL DEFAULT 0,
     global_proxy_url TEXT NOT NULL DEFAULT '',
+    message_remote_content INTEGER NOT NULL DEFAULT 0,
     inspector_open_states TEXT NOT NULL DEFAULT '{"reasoning":true,"tool_calls":false,"injection_block":false,"context_size":true}',
     workflow_config TEXT NOT NULL DEFAULT '{}',
     workflows_globally_enabled INTEGER NOT NULL DEFAULT 1,

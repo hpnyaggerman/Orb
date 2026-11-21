@@ -155,6 +155,7 @@ const settingViews = {
   stateTurnTag: (s) => s.state_turn_tag || "first", // which turn a list entry's tag names: first recorded, or last edit
   globalProxyEnabled: (s) => flag(s.global_proxy_enabled, false), // outbound connections without a proxy of their own use the global one
   globalProxyUrl: (s) => s.global_proxy_url || "",
+  messageRemoteContent: (s) => flag(s.message_remote_content, false), // messages show outside pictures, clips and fonts, as the server's copies
   hideUntilBaked: (s) => flag(s.hide_streaming_until_baked, false), // keep the streaming reply out of the DOM until final
   preventPromptOverrides: (s) => flag(s.prevent_prompt_overrides, false), // ignore character-card prompt overrides
   showEditorDiff: (s) => flag(s.show_editor_diff, true), // show editor-pass diff highlights

@@ -100,6 +100,9 @@ PRESERVED_COLUMNS: dict[str, tuple[str, ...]] = {
         # The proxy is one this machine reaches; another machine's switch and address would point nowhere.
         "global_proxy_enabled",
         "global_proxy_url",
+        # Whether outside sites are contacted for what a message shows is this installation's choice; a file from
+        # elsewhere does not make it.
+        "message_remote_content",
     )
 }
 

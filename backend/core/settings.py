@@ -73,6 +73,7 @@ class _SettingsBase(ConnectionSettings):
     state_turn_tag: ReadOnly[str]
     global_proxy_enabled: ReadOnly[int]
     global_proxy_url: ReadOnly[str]  # used by every outbound connection without a proxy of its own while the switch is on
+    message_remote_content: ReadOnly[int]  # messages may show outside pictures, clips and fonts, as this server's copies
     workflows_globally_enabled: ReadOnly[int]
 
 

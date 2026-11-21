@@ -1,8 +1,11 @@
 // Tokenise and reserialise card CSS with escapes decoded and delimiters balanced. Containment requires scoped
 // selectors, renamed global symbols, and paint containment on `.msg-css-scope` (chat.css) to bound fixed overlays and
-// z-index. Remote URLs remain allowed, including conditional fetches via :hover or @media.
+// z-index. No address outside the app is left for the browser to fetch, conditional fetches via :hover or @media
+// included: the caller's `loadable` turns one into the server's copy of it, or refuses it.
 //
 // Tokenizer: CSS Syntax Level 3 section 4, restricted to message-body tokens.
+
+import { loadableUrl } from "./remote_media.js";
 
 const T = {
   WS: "ws",
@@ -692,6 +695,9 @@ function isSafeUrl(url) {
   return name === "data" && DATA_URL_RE.test(probe);
 }
 
+/** What a sheet may load when its caller names no rule of its own: nothing from outside the app. */
+const insideOnly = (url) => loadableUrl(url, false);
+
 function isAllowedProp(prop) {
   if (prop.startsWith("--")) return /^--[\w-]+$/.test(prop);
   if (!/^-?[a-z][a-z0-9-]*$/.test(prop)) return false;
@@ -743,7 +749,7 @@ function splitImportant(tokens) {
 }
 
 /** Reject unknown functions, disallowed URLs, and tokens that could end a declaration early. */
-function valueIsAllowed(tokens) {
+function valueIsAllowed(tokens, ctx) {
   const open = [];
   for (const tk of tokens) {
     switch (tk.t) {
@@ -764,7 +770,7 @@ function valueIsAllowed(tokens) {
         open.pop();
         break;
       case T.URL:
-        if (!isSafeUrl(tk.u)) return false;
+        if (!isSafeUrl(tk.u) || ctx.loadable(tk.u) === null) return false;
         break;
       case T.FUNC: {
         const name = unprefixed(tk.u);
@@ -775,7 +781,8 @@ function valueIsAllowed(tokens) {
       case T.STR:
         // Inside these a bare string *is* a URL: `image-set("..." 1x)` fetches it,
         // and so does the quoted form of `url()`. Elsewhere a string is content.
-        if (URL_STRING_FNS.has(open[open.length - 1]) && !isSafeUrl(tk.u)) return false;
+        if (URL_STRING_FNS.has(open[open.length - 1]) && (!isSafeUrl(tk.u) || ctx.loadable(tk.u) === null))
+          return false;
         break;
       case T.DELIM:
         if (!VALUE_DELIMS.has(tk.v)) return false;
@@ -788,26 +795,39 @@ function valueIsAllowed(tokens) {
 }
 
 /**
- * Point a fragment URL at the id the sanitiser actually wrote, so a card's own
- * `filter: url(#glow)` still finds the `<filter>` it shipped.
+ * Rewrite the addresses a value loads. A fragment is pointed at the id the sanitiser actually wrote, so a card's own
+ * `filter: url(#glow)` still finds the `<filter>` it shipped; any other address becomes what the caller lets the page
+ * load in its place.
  */
-function rewriteUrls(tokens) {
-  let inUrlFn = false;
+function rewriteUrls(tokens, ctx) {
+  const open = [];
+  // A fragment is rewritten only as the argument of `url()` or `src()`, so `content: "#tag"` stays the text it is.
+  const rewritten = (url, fn) =>
+    url.startsWith("#") && (fn === "url" || fn === "src")
+      ? `#${sanitizedNamedProp(url.slice(1))}`
+      : (ctx.loadable(url) ?? "");
   return tokens.map((tk) => {
-    if (tk.t === T.WS) return tk;
-    if (tk.t === T.URL) {
-      inUrlFn = false;
-      return tk.u.startsWith("#") ? { t: T.URL, u: `#${sanitizedNamedProp(tk.u.slice(1))}` } : tk;
+    switch (tk.t) {
+      case T.OPEN_P:
+      case T.OPEN_S:
+        open.push("");
+        return tk;
+      case T.CLOSE_P:
+      case T.CLOSE_S:
+        open.pop();
+        return tk;
+      case T.FUNC:
+        open.push(unprefixed(tk.u));
+        return tk;
+      case T.URL:
+        return { t: T.URL, u: rewritten(tk.u, "url") };
+      case T.STR: {
+        const fn = open[open.length - 1];
+        return URL_STRING_FNS.has(fn) ? { t: T.STR, u: rewritten(tk.u, fn) } : tk;
+      }
+      default:
+        return tk;
     }
-    if (tk.t === T.FUNC) {
-      const name = unprefixed(tk.u);
-      inUrlFn = name === "url" || name === "src";
-      return tk;
-    }
-    // Only a URL's own argument, so `content: "#tag"` stays the text it is.
-    const rewrite = inUrlFn && tk.t === T.STR && tk.u.startsWith("#");
-    inUrlFn = false;
-    return rewrite ? { t: T.STR, u: `#${sanitizedNamedProp(tk.u.slice(1))}` } : tk;
   });
 }
 
@@ -922,11 +942,11 @@ function emitDeclaration(tokens, ctx, allowProp) {
   if (!allowProp(prop)) return "";
 
   const { value, important } = splitImportant(tokens.slice(colon + 1));
-  if (!value.length || !valueIsAllowed(value)) return "";
+  if (!value.length || !valueIsAllowed(value, ctx)) return "";
   const base = custom ? prop : unprefixed(prop);
   if (base === "appearance" && !appearanceIsAllowed(value)) return "";
 
-  let out = rewriteAttrRefs(rewriteDeclaredNames(rewriteUrls(value), ctx));
+  let out = rewriteAttrRefs(rewriteDeclaredNames(rewriteUrls(value, ctx), ctx));
   if (ANIMATION_PROPS.has(base)) out = rewriteAnimation(out, ctx);
   if (base === "font" || base === "font-family") out = rewriteFontFamily(out, ctx);
 
@@ -936,10 +956,12 @@ function emitDeclaration(tokens, ctx, allowProp) {
   return `${escapeIdent(name)}: ${text}${important ? " !important" : ""}`;
 }
 
-/** Re-emit only the declarations the policy allows. Used for `style` attributes. */
-export function filterDeclarations(text, scope, names) {
+/**
+ * Re-emit only the declarations the policy allows. Used for `style` attributes. *loadable* is as for `compileCss`.
+ */
+export function filterDeclarations(text, scope, names, loadable = insideOnly) {
   if (!text) return "";
-  const ctx = { scope: scope || "", names: names || emptyNames(), emitted: 0 };
+  const ctx = { scope: scope || "", names: names || emptyNames(), emitted: 0, loadable };
   const kept = [];
   for (const statement of splitStatements(tokenize(text))) {
     if (statement.block !== null) continue;
@@ -1343,11 +1365,12 @@ function declaredFamily(tokens) {
 
 /**
  * Compile CSS for one message. Pass the returned `names` rename table
- * to its separately filtered inline styles too.
+ * to its separately filtered inline styles too. *loadable* maps each address the sheet would load to what the page may
+ * load in its place, or to null to refuse the declaration that names it.
  */
-export function compileCss(cssText, scope) {
+export function compileCss(cssText, scope, loadable = insideOnly) {
   if (!cssText || !scope) return { css: "", names: emptyNames() };
-  const ctx = { scope, names: emptyNames(), emitted: 0 };
+  const ctx = { scope, names: emptyNames(), emitted: 0, loadable };
   try {
     const tokens = tokenize(cssText);
     collectNames(tokens, ctx, 0);

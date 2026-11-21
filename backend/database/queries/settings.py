@@ -301,6 +301,7 @@ async def update_settings(data: dict) -> Settings:
             "state_turn_tag",
             "global_proxy_enabled",
             "global_proxy_url",
+            "message_remote_content",
             "inspector_open_states",
             "workflows_globally_enabled",
             # The artifact cache's size cap. Editable so artifacts self-trim at a size the user picked; the LRU-3 eviction that

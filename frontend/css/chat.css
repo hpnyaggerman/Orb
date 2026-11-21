@@ -257,6 +257,8 @@
 }
 .msg-image-broken { display: inline-block; margin-top: 6px; color: var(--text-muted); font-size: 12px;
   word-break: break-all; }
+.msg-outside-note { margin-top: 6px; color: var(--text-muted); font-size: 12px; }
+.msg-outside-note::before { content: attr(data-note); }
 
 @media (max-width: 900px) { .msg-image { max-width: 100%; } }
 

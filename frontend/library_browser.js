@@ -16,6 +16,7 @@ import { matchesFilter, tagsAttrFor, topTags } from "./library_filter.js";
 import { renderLibraryManager } from "./library_manager.js";
 import { loadCharacters } from "./library_sidebar.js";
 import { closeModal, setModalCloseCallback, showModal } from "./modal.js";
+import { loadableUrl } from "./remote_media.js";
 import { saveSettings } from "./settings_store.js";
 import { charactersView, S } from "./state.js";
 import { $, avatarCell, avatarUrl, convActivity, esc, escAttr, formatRelativeDate, toast } from "./utils.js";
@@ -584,7 +585,9 @@ function internetStats(item) {
 }
 
 function renderInternetResultCard(item) {
-  const av = avatarCell(item.avatar_url ? escAttr(item.avatar_url) : "", { attrs: 'loading="lazy" decoding="async"' });
+  // Shown from this server's copy of the picture, so the browser does not contact the card site.
+  const picture = item.avatar_url ? loadableUrl(item.avatar_url, true) : "";
+  const av = avatarCell(picture ? escAttr(picture) : "", { attrs: 'loading="lazy" decoding="async"' });
   const topics = (item.topics || []).slice(0, 12);
   const updated = item.date_updated ? formatRelativeDate(item.date_updated) : "";
   const stats = internetStats(item);

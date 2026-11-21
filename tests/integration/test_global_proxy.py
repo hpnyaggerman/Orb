@@ -342,7 +342,7 @@ def test_gpu_swap_asks_by_address_where_it_carries_no_proxy(built):
 # Where this application may open a connection or start a process that can. Anything new fails the check below, so that it is
 # wired to the proxy, or shown to stay on this machine, before it ships.
 SOCKET_USERS = {"inference/local_models/llama_server/process.py"}  # picks a free port on this machine
-NAME_LOOKUPS = {"features/assistant/tools/web.py"}  # only while the proxy is off
+NAME_LOOKUPS = {"core/outbound.py"}  # the one address rule, and only while the proxy is off
 HUB_DOWNLOADS = {"inference/local_models/assets.py"}
 CHILD_PROCESSES = {
     "inference/claude_code.py",  # the CLI: given the proxy through its environment, refused behind SOCKS

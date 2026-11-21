@@ -39,6 +39,7 @@ _SHIPPED = (
     "8005_fragment_profile",
     "8006_state_curation",
     "8007_global_proxy",
+    "8008_message_remote_content",
 )
 
 

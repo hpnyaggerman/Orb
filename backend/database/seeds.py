@@ -350,6 +350,7 @@ DEFAULT_SETTINGS: Settings = {
     "state_turn_tag": "first",
     "global_proxy_enabled": 0,
     "global_proxy_url": "",
+    "message_remote_content": 0,
     "workflows_globally_enabled": 1,
 }
 

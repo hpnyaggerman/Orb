@@ -99,6 +99,12 @@ function renderSettings() {
       `<div class="tool-card-desc">Send outbound connections through one proxy. A connection with a proxy of its own keeps it; addresses on this machine or your local network connect directly.</div>
       <div class="field" style="margin-top:8px" data-setting-stop><input id="global-proxy-url" type="text" value="${escAttr(S.globalProxyUrl)}" placeholder="socks5://127.0.0.1:1080" autocomplete="off" data-wf-action="settings:globalProxyUrl" data-wf-on="change"></div>`,
     )}
+    ${toggleCard(
+      S.messageRemoteContent,
+      "Outside content in messages",
+      'data-setting-toggle="messageRemoteContent"',
+      `<div class="tool-card-desc">Pictures, clips and fonts that a message or a card takes from other sites. Off, they are not loaded. On, this server fetches them, through the global proxy when it is on, and keeps a copy; the browser never contacts the other site.</div>`,
+    )}
     ${divider("Password")}
     <div id="access-settings"><div class="tool-card-desc">Loading…</div></div>
     ${divider("Data")}
@@ -163,6 +169,7 @@ const SETTING_TOGGLES = {
   showMoodInjection: "show_mood_injection",
   preventPromptOverrides: "prevent_prompt_overrides",
   globalProxyEnabled: "global_proxy_enabled",
+  messageRemoteContent: "message_remote_content",
 };
 
 function wireSettingsToggles(el) {

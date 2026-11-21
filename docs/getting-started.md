@@ -54,9 +54,11 @@ surveys, and marketplace auto-installation. These opt-outs override inherited
 environment values that would enable reporting.
 
 Model downloads and authentication remain available. Cloud generation and
-Edge TTS send their inputs to the selected service; searches, card imports,
-and remote media contact their sources. Use local providers for content that
-should stay on your computer. The API documentation at `/docs` and `/redoc`
+Edge TTS send their inputs to the selected service; searches and card imports
+contact their sources. Pictures, clips and fonts that a message or a card takes
+from another site are not loaded unless Settings -> Network allows outside
+content; then the server fetches them and the browser gets them from Orb. Use
+local providers for content that should stay on your computer. The API documentation at `/docs` and `/redoc`
 serves its scripts, styles, and images locally.
 
 Orb listens on port 8899 on every network interface, so a phone or another

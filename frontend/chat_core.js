@@ -61,6 +61,7 @@ export function canStartGeneration() {
 
 // Settings the message list paints from.
 const MESSAGE_SETTINGS = [
+  "message_remote_content",
   "show_editor_diff",
   "show_chat_avatars",
   "hide_streaming_until_baked",

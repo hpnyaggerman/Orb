@@ -106,6 +106,7 @@ class SettingsUpdate(_PartialUpdate):
     state_turn_tag: Literal["first", "edit"] | None = None
     global_proxy_enabled: bool | None = None
     global_proxy_url: str | None = Field(default=None, max_length=500)
+    message_remote_content: bool | None = None
 
     @field_validator("global_proxy_url")
     @classmethod

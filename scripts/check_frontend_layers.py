@@ -50,6 +50,8 @@ LAYERS = {
     # The card-CSS policy: a tokenizer, an allowlist and the per-message scoper. A leaf so it can be tested without a DOM, which
     # is the whole point of it being a string pass rather than a trip through the CSSOM.
     "message_css.js": 0,
+    # Where an address in a message leads and what the page loads in its place. Pure, so message_css.js can ask it.
+    "remote_media.js": 0,
     # The avatar crop box as pure geometry (hit test, move, aspect-locked
     # resize), split from modal.js so it can be tested without a canvas.
     "crop_geometry.js": 0,

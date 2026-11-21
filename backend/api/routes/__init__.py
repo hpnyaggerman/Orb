@@ -20,6 +20,7 @@ from . import (
     personas,
     phrase_bank,
     presets,
+    remote_media,
     settings,
     slop_suggestions,
     stats,
@@ -50,6 +51,7 @@ ROUTERS = [
     # pattern; placed beside characters because it is the same modal's surface.
     library.router,
     presets.router,
+    remote_media.router,
     messages.router,
     workflows.router,
     local_ml.router,
