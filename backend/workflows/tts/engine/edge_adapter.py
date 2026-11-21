@@ -6,6 +6,7 @@ import logging
 
 import edge_tts
 
+from ...toolkit import WorkflowUnavailableError, outbound_proxy
 from .base import SpeakableChunk, SynthesisResult, TTSAdapter
 
 logger = logging.getLogger(__name__)
@@ -15,6 +16,24 @@ DEFAULT_VOICE = "en-US-JennyNeural"
 
 # edge-tts reports word offsets and durations in 100ns ticks; 10,000 ticks == 1ms.
 _TICKS_PER_MS = 10_000
+
+# Where edge-tts connects. It opens the connection itself.
+_SERVICE = "https://speech.platform.bing.com"
+
+
+def _proxy() -> str | None:
+    """The proxy for the service's address, handed to edge-tts.
+
+    edge-tts connects through aiohttp, which speaks to http(s) proxies only, so behind a SOCKS proxy the engine is refused
+    rather than left to connect directly.
+    """
+    proxy = outbound_proxy(_SERVICE)
+    if proxy and not proxy.lower().startswith(("http://", "https://")):
+        raise WorkflowUnavailableError(
+            "Edge TTS cannot use a SOCKS proxy, and the global proxy is one. Set an http:// or https:// proxy, or pick "
+            "another speech engine."
+        )
+    return proxy
 
 
 def _format_rate(rate: float) -> str:
@@ -54,13 +73,19 @@ class EdgeTTSAdapter(TTSAdapter):
 
         # boundary defaults to SentenceBoundary; request word-level events so the workflow can align per-word timings. Guarded
         # for an older edge-tts that lacks the kwarg -- without word events the caller estimates timing.
+        proxy = _proxy()
         try:
             communicate = edge_tts.Communicate(
-                text, voice_id or DEFAULT_VOICE, rate=_format_rate(rate), pitch=_format_pitch(pitch), boundary="WordBoundary"
+                text,
+                voice_id or DEFAULT_VOICE,
+                rate=_format_rate(rate),
+                pitch=_format_pitch(pitch),
+                boundary="WordBoundary",
+                proxy=proxy,
             )
         except TypeError:
             communicate = edge_tts.Communicate(
-                text, voice_id or DEFAULT_VOICE, rate=_format_rate(rate), pitch=_format_pitch(pitch)
+                text, voice_id or DEFAULT_VOICE, rate=_format_rate(rate), pitch=_format_pitch(pitch), proxy=proxy
             )
 
         audio_parts = []
@@ -94,7 +119,7 @@ class EdgeTTSAdapter(TTSAdapter):
 
     async def list_voices(self, language: str = "", **kwargs) -> list[dict]:
         """Return available Edge TTS voices, optionally filtered by language."""
-        voices = await edge_tts.list_voices()
+        voices = await edge_tts.list_voices(proxy=_proxy())
         if language:
             lang_prefix = language.split("-")[0]  # "en-US" -> "en"
             voices = [v for v in voices if v["Locale"].startswith(lang_prefix)]

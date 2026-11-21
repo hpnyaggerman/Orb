@@ -163,17 +163,25 @@ def _verify(path: str, expected: str) -> None:
 
 # The proxy the hub library's shared client was last built for; None while the library's own default client stands.
 _hub_proxy: str | None = None
+# Whether the hub library came with its Xet client switched off; None until the library is first seen.
+_hub_xet_off: bool | None = None
 
 
 def _route_hub_downloads(hub) -> None:
-    """Build the hub library's HTTP client for the global proxy in force.
+    """Send the hub library's downloads through the global proxy in force.
 
     The library takes no proxy per call; a client factory is the way its documentation names for one. The factory builds the
     client the library has now, same class, hooks, redirects and timeout, with the proxy in force, and replacing the factory
     makes the library drop the client it had.
+
+    A file kept in Xet storage is fetched by a second client, hf_xet, to which the library hands no proxy. That client is
+    switched off while the proxy is on, which leaves the file to the client built here.
     """
-    global _hub_proxy
+    global _hub_proxy, _hub_xet_off
     proxy = public_proxy()
+    if _hub_xet_off is None:
+        _hub_xet_off = bool(getattr(hub.constants, "HF_HUB_DISABLE_XET", False))
+    hub.constants.HF_HUB_DISABLE_XET = _hub_xet_off or proxy is not None
     if proxy == _hub_proxy:
         return
     current = hub.get_session()
