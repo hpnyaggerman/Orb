@@ -7,6 +7,8 @@ pydantic==2.13.5
 Pillow==13.0.0
 python-multipart==0.0.32
 edge-tts>=7.2.8
+# Lets Edge TTS, which connects through aiohttp, reach its service through a SOCKS proxy.
+aiohttp-socks>=0.12,<1
 regex>=2026.9.10
 jsonschema>=4.23,<5
 # Imported directly for ReadOnly TypedDict items; pydantic already requires at least this version.

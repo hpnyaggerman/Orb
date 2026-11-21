@@ -253,26 +253,49 @@ def test_hub_downloads_get_the_librarys_own_client_with_the_proxy(monkeypatch):
     assert switched_off.constants.HF_HUB_DISABLE_XET is True, "a library that came with Xet off keeps it off"
 
 
-async def test_the_edge_speech_engine_is_given_the_proxy_or_refused(monkeypatch):
+async def test_the_edge_speech_engine_is_given_the_proxy_in_force(monkeypatch):
     from backend.workflows.errors import WorkflowUnavailableError
     from backend.workflows.tts.engine import edge_adapter
     from backend.workflows.tts.engine.base import SpeakableChunk
 
-    seen: list[str | None] = []
+    seen: list[tuple] = []
+    connectors: list = []
+
+    class SocksConnector:
+        """Stands in for aiohttp-socks: remembers its address and whether it was closed for good."""
+
+        closed = False
+
+        @classmethod
+        def from_url(cls, url):
+            made = cls()
+            made.url = url
+            connectors.append(made)
+            return made
+
+        async def close(self, **kwargs):
+            self.closed = True
 
     class Talk:
         def __init__(self, text, voice, **kwargs):
-            seen.append(kwargs["proxy"])
+            self.connector = kwargs["connector"]
+            seen.append((kwargs["proxy"], getattr(self.connector, "url", None)))
 
         async def stream(self):
+            if self.connector is not None:
+                # edge-tts opens a session per stretch of text, and each closes the connector it was handed.
+                await self.connector.close()
+                await self.connector.close()
+                assert not self.connector.closed, "the connector outlives the sessions of one speech"
             yield {"type": "audio", "data": b"mp3"}
 
     async def voices(**kwargs):
-        seen.append(kwargs["proxy"])
+        seen.append((kwargs["proxy"], getattr(kwargs["connector"], "url", None)))
         return []
 
     monkeypatch.setattr(edge_adapter.edge_tts, "Communicate", Talk)
     monkeypatch.setattr(edge_adapter.edge_tts, "list_voices", voices)
+    monkeypatch.setitem(sys.modules, "aiohttp_socks", types.SimpleNamespace(ProxyConnector=SocksConnector))
     engine = edge_adapter.EdgeTTSAdapter()
     line = [SpeakableChunk(text="Hello.")]
 
@@ -280,13 +303,19 @@ async def test_the_edge_speech_engine_is_given_the_proxy_or_refused(monkeypatch)
     set_global_proxy("http://proxy.example:3128")
     assert (await engine.synthesize(line, "voice")).audio_bytes == b"mp3"
     await engine.list_voices()
-    assert seen == [None, "http://proxy.example:3128", "http://proxy.example:3128"]
+    assert seen == [(None, None), ("http://proxy.example:3128", None), ("http://proxy.example:3128", None)]
+    assert connectors == [], "an http proxy goes by its address"
+
     set_global_proxy(GLOBAL)
-    with pytest.raises(WorkflowUnavailableError, match="SOCKS"):
+    assert (await engine.synthesize(line, "voice")).audio_bytes == b"mp3"
+    await engine.list_voices()
+    assert seen[3:] == [(None, "socks5://127.0.0.1:1080"), (None, "socks5://127.0.0.1:1080")]
+    assert [made.closed for made in connectors] == [True, True], "each is closed once the speech or the list is done"
+
+    monkeypatch.setitem(sys.modules, "aiohttp_socks", None)
+    with pytest.raises(WorkflowUnavailableError, match="aiohttp-socks"):
         await engine.synthesize(line, "voice")
-    with pytest.raises(WorkflowUnavailableError, match="SOCKS"):
-        await engine.list_voices()
-    assert len(seen) == 3, "nothing connects behind a proxy the engine cannot use"
+    assert len(seen) == 5, "without the package nothing connects behind a SOCKS proxy"
 
 
 def test_the_migration_adds_the_two_settings_columns_once(tmp_path):
@@ -364,10 +393,11 @@ OTHER_NETWORK_MODULES = {
     "urllib.request",
 }
 # Third-party modules the application imports, each checked for connections of its own: edge_tts and huggingface_hub connect
-# by themselves and are given the proxy where they are called; the others open none. A module that is not listed fails the
-# check below until it has been looked at.
+# by themselves and are given the proxy where they are called, aiohttp_socks is how edge_tts reaches a SOCKS proxy, and the
+# others open none. A module that is not listed fails the check below until it has been looked at.
 CHECKED_LIBRARIES = {
     "PIL",
+    "aiohttp_socks",
     "aiosqlite",
     "edge_tts",
     "fastapi",
@@ -384,7 +414,7 @@ CHECKED_LIBRARIES = {
     "uvicorn",
 }
 _OWN_AND_STANDARD = set(sys.stdlib_module_names) | {"backend"}
-# The calls into edge_tts that connect; each takes the proxy as a keyword.
+# The calls into edge_tts that connect; each takes an http(s) proxy as `proxy` and a SOCKS proxy as `connector`.
 _EDGE_CALLS = {"Communicate", "list_voices"}
 _SPAWNS = {"create_subprocess_exec", "create_subprocess_shell", "Popen", "check_output", "check_call"}
 _LOOKUPS = {"getaddrinfo", "gethostbyname", "create_connection", "open_connection", "create_datagram_endpoint"}
@@ -426,8 +456,8 @@ def test_every_outbound_client_names_its_proxy():
                 elif called in ("get", "post", "put", "patch", "delete", "head", "options", "request", "stream"):
                     problems.append(f"{where} httpx.{called} builds a client of its own")
             if isinstance(owner, ast.Name) and owner.id == "edge_tts" and called in _EDGE_CALLS:
-                if not any(keyword.arg == "proxy" for keyword in node.keywords):
-                    problems.append(f"{where} edge_tts.{called} without proxy=")
+                if not {"proxy", "connector"} <= {keyword.arg for keyword in node.keywords}:
+                    problems.append(f"{where} edge_tts.{called} without proxy= and connector=")
             if called in _LOOKUPS and relative not in NAME_LOOKUPS:
                 problems.append(f"{where} {called}")
             if called == "hf_hub_download" and relative not in HUB_DOWNLOADS:

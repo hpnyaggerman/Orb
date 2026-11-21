@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
 
 import edge_tts
 
@@ -21,19 +24,50 @@ _TICKS_PER_MS = 10_000
 _SERVICE = "https://speech.platform.bing.com"
 
 
-def _proxy() -> str | None:
-    """The proxy for the service's address, handed to edge-tts.
+def _proxy() -> tuple[str | None, bool]:
+    """The proxy in force for the service, and whether it is a SOCKS proxy.
 
-    edge-tts connects through aiohttp, which speaks to http(s) proxies only, so behind a SOCKS proxy the engine is refused
-    rather than left to connect directly.
+    edge-tts connects through aiohttp, which takes an http(s) proxy by its address and reaches a SOCKS proxy only through a
+    connector made for one.
     """
     proxy = outbound_proxy(_SERVICE)
-    if proxy and not proxy.lower().startswith(("http://", "https://")):
+    return proxy, bool(proxy) and proxy.lower().startswith("socks")
+
+
+def _socks_connector(proxy: str):
+    """A connector that reaches the service through the SOCKS proxy at *proxy*, which is given the service's name to resolve.
+
+    edge-tts hands its one connector to a session per stretch of text, and each session closes the connector it was handed.
+    This one stays open through those closes; ``finish`` closes it when the speech is done.
+    """
+    try:
+        from aiohttp_socks import ProxyConnector  # noqa: PLC0415 -- needed behind a SOCKS proxy only; a venv may predate it
+    except ImportError:
         raise WorkflowUnavailableError(
-            "Edge TTS cannot use a SOCKS proxy, and the global proxy is one. Set an http:// or https:// proxy, or pick "
-            "another speech engine."
-        )
-    return proxy
+            "Edge TTS needs the aiohttp-socks package to use a SOCKS proxy. Install requirements.txt."
+        ) from None
+
+    class Kept(ProxyConnector):
+        async def close(self, *, abort_ssl: bool = False) -> None:
+            """What each session asks for on its way out."""
+
+        async def finish(self) -> None:
+            await super().close()
+
+    # aiohttp-socks spells the scheme socks5 and has the proxy resolve names, which is what socks5h asks for.
+    return Kept.from_url("socks5://" + proxy.partition("://")[2])
+
+
+@asynccontextmanager
+async def _route() -> AsyncIterator[tuple[Any, str | None]]:
+    """The connector and the proxy address that send edge-tts through the proxy in force; at most one of the two is set."""
+    proxy, socks = _proxy()
+    connector = _socks_connector(proxy) if proxy and socks else None
+    try:
+        yield connector, None if socks else proxy
+    finally:
+        if connector is not None:
+            await connector.finish()
 
 
 def _format_rate(rate: float) -> str:
@@ -71,41 +105,46 @@ class EdgeTTSAdapter(TTSAdapter):
         if not text.strip():
             return SynthesisResult(audio_bytes=b"", content_type="audio/mpeg")
 
-        # boundary defaults to SentenceBoundary; request word-level events so the workflow can align per-word timings. Guarded
-        # for an older edge-tts that lacks the kwarg -- without word events the caller estimates timing.
-        proxy = _proxy()
-        try:
-            communicate = edge_tts.Communicate(
-                text,
-                voice_id or DEFAULT_VOICE,
-                rate=_format_rate(rate),
-                pitch=_format_pitch(pitch),
-                boundary="WordBoundary",
-                proxy=proxy,
-            )
-        except TypeError:
-            communicate = edge_tts.Communicate(
-                text, voice_id or DEFAULT_VOICE, rate=_format_rate(rate), pitch=_format_pitch(pitch), proxy=proxy
-            )
-
         audio_parts = []
         boundaries: list[dict] = []
-        async for chunk in communicate.stream():
-            ctype = chunk.get("type")
-            if ctype == "audio":
-                data = chunk.get("data")
-                if isinstance(data, bytes):
-                    audio_parts.append(data)
-            elif ctype == "WordBoundary":
-                offset = chunk.get("offset") or 0
-                duration = chunk.get("duration") or 0
-                boundaries.append(
-                    {
-                        "text": chunk.get("text") or "",
-                        "start_ms": offset // _TICKS_PER_MS,
-                        "end_ms": (offset + duration) // _TICKS_PER_MS,
-                    }
+        async with _route() as (connector, proxy):
+            # boundary defaults to SentenceBoundary; request word-level events so the workflow can align per-word timings. Guarded
+            # for an older edge-tts that lacks the kwarg -- without word events the caller estimates timing.
+            try:
+                communicate = edge_tts.Communicate(
+                    text,
+                    voice_id or DEFAULT_VOICE,
+                    rate=_format_rate(rate),
+                    pitch=_format_pitch(pitch),
+                    boundary="WordBoundary",
+                    connector=connector,
+                    proxy=proxy,
                 )
+            except TypeError:
+                communicate = edge_tts.Communicate(
+                    text,
+                    voice_id or DEFAULT_VOICE,
+                    rate=_format_rate(rate),
+                    pitch=_format_pitch(pitch),
+                    connector=connector,
+                    proxy=proxy,
+                )
+            async for chunk in communicate.stream():
+                ctype = chunk.get("type")
+                if ctype == "audio":
+                    data = chunk.get("data")
+                    if isinstance(data, bytes):
+                        audio_parts.append(data)
+                elif ctype == "WordBoundary":
+                    offset = chunk.get("offset") or 0
+                    duration = chunk.get("duration") or 0
+                    boundaries.append(
+                        {
+                            "text": chunk.get("text") or "",
+                            "start_ms": offset // _TICKS_PER_MS,
+                            "end_ms": (offset + duration) // _TICKS_PER_MS,
+                        }
+                    )
 
         audio_bytes = b"".join(audio_parts)
         logger.info("Edge TTS: synthesized %d chars → %d bytes MP3 (voice=%s)", len(text), len(audio_bytes), voice_id)
@@ -119,7 +158,8 @@ class EdgeTTSAdapter(TTSAdapter):
 
     async def list_voices(self, language: str = "", **kwargs) -> list[dict]:
         """Return available Edge TTS voices, optionally filtered by language."""
-        voices = await edge_tts.list_voices(proxy=_proxy())
+        async with _route() as (connector, proxy):
+            voices = await edge_tts.list_voices(connector=connector, proxy=proxy)
         if language:
             lang_prefix = language.split("-")[0]  # "en-US" -> "en"
             voices = [v for v in voices if v["Locale"].startswith(lang_prefix)]
