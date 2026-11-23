@@ -83,6 +83,12 @@ class Writes(Protocol):
         """A copy of *conv*'s kept branch as a new chat; an empty *title* names it after the chat."""
         ...
 
+    async def change_chat_state(self, cid: str, changes: Sequence[Mapping[str, str]]) -> Sequence[Mapping[str, Any]]:
+        """*changes*, each ``{"op", "fragment_id", "entry_id", "text"}``, made to chat *cid*'s scene state as the State tab
+        makes one by hand: all of them or none, and none to a protected entry. The changes as recorded; a
+        :class:`HostRefusal` names each one refused."""
+        ...
+
 
 class Deletes(Protocol):
     """The deletes Apply runs through the app's own paths and fences; each answers whether the row existed.

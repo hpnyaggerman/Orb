@@ -689,7 +689,8 @@ def build_read_tools(settings: Settings, view: ViewContext, host: AssistantHost)
     @tools.add(
         "read",
         _StateArgs,
-        "Read a chat's scene state: what each state fragment holds on the kept branch, as the Inspector's State tab shows it.",
+        "Read a chat's scene state: what each state fragment holds on the kept branch, as the Inspector's State tab shows it. "
+        "Each entry has the entry_id the state tools take; one marked protected is not theirs to change.",
     )
     async def read_chat_state(args: _StateArgs) -> ToolOutput:
         conv = await chat_in_view(args.conversation_id, view, host, changes=False)
@@ -710,7 +711,12 @@ def build_read_tools(settings: Settings, view: ViewContext, host: AssistantHost)
                         "enabled": fragment["enabled"],
                         **({} if fragment["configured"] else {"note": "Its fragment was removed; this is saved state."}),
                         "entries": [
-                            {"text": clip(entry["text"], cap), "turn_index": entry["turn_index"]}
+                            {
+                                "entry_id": entry["entry_id"],
+                                "text": clip(entry["text"], cap),
+                                "turn_index": entry["turn_index"],
+                                **({"protected": True} if entry["protected"] else {}),
+                            }
                             for entry in fragment["entries"]
                         ],
                     }

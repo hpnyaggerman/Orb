@@ -52,6 +52,7 @@ import { renderToolsPanel } from "./settings.js";
 import { loadPersonas } from "./settings_personas.js";
 import { persistSettings, reloadSettingKeys } from "./settings_store.js";
 import { charactersView, S, subscribe } from "./state.js";
+import { refreshState } from "./state_panel.js";
 import { requestSendPermission } from "./tabLock.js";
 import { $, toast } from "./utils.js";
 
@@ -347,6 +348,8 @@ const REFRESHERS = {
   // The list row, and the page while the document is the one open in the editor.
   document: (r) => [`document:${r.document_id}`, () => refreshDocument(r.document_id)],
   chat_worlds: (r) => [`chat_worlds:${r.conversation_id}`, () => refreshChatWorlds(r.conversation_id)],
+  // The State tab shows the chat in view, so another chat's entries wait until it is opened.
+  chat_state: (r) => [`chat_state:${r.conversation_id}`, () => S.activeConvId === r.conversation_id && refreshState()],
   branch: (r) => [`branch:${r.conversation_id}`, () => showBranchChange(r.conversation_id)],
 };
 

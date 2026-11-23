@@ -311,11 +311,22 @@ def plan_state_ops(
     source: str,
     new_id: Callable[[], str] = new_entry_id,
     cap: int | None = MAX_ACTIVE_ENTRIES,
+    keep_protected: bool = False,
 ) -> tuple[list[dict[str, Any]], list[StateRejection]]:
-    """Validate operations, mutate *view* in order, and return events and refusals."""
+    """Validate operations, mutate *view* in order, and return events and refusals.
+
+    The Agent changes no entry that is protected or hidden from the Director. *keep_protected* binds another writer to
+    protection as well; the user's own hand is bound by neither.
+    """
     allowed_by_mode = AGENT_OPS_BY_MODE if source == "agent" else USER_OPS_BY_MODE
     events: list[dict[str, Any]] = []
     rejections: list[StateRejection] = []
+
+    def held(entry: StateEntry) -> str:
+        """Why this writer may not change *entry*, or "" when it may."""
+        if source == "agent":
+            return "protected" if entry.protected else "hidden" if entry.hidden_director else ""
+        return "protected" if keep_protected and entry.protected else ""
 
     def reject(op: StateOp, reason: str, detail: str) -> None:
         rejections.append(StateRejection(op.fragment_id, op.op, reason, detail, op.text, op.alias or op.entry_id))
@@ -357,14 +368,15 @@ def plan_state_ops(
                 reject(op, "too_long", f"Longer than {MAX_STATE_TEXT_CHARS} characters.")
                 continue
 
-        if op.op == "set":
-            locked = next((entry for entry in active if entry.agent_locked), None)
-            if source == "agent" and locked is not None:
-                if locked.protected:
-                    reject(op, "protected", f"{fragment.label} is protected.")
-                else:
-                    reject(op, "hidden", f"{fragment.label} is hidden from the Director.")
+        if op.op in ("set", "clear"):
+            reason = next((why for entry in active if (why := held(entry))), "")
+            if reason:
+                reject(
+                    op, reason, f"{fragment.label} is {'protected' if reason == 'protected' else 'hidden from the Director'}."
+                )
                 continue
+
+        if op.op == "set":
             if len(active) == 1:
                 if active[0].text != text:
                     emit(fragment, "revise", active[0].entry_id, text)
@@ -388,17 +400,13 @@ def plan_state_ops(
             if not view.has_entry(fragment.id, op.entry_id):
                 reject(op, "unknown_entry", f"No active entry {op.alias or op.entry_id!r} in {fragment.label}.")
                 continue
-            if op.op == "revise":
-                current = next(entry for entry in active if entry.entry_id == op.entry_id)
-                if current.text != text:
-                    emit(fragment, "revise", op.entry_id, text)
-            else:
-                current = next(entry for entry in active if entry.entry_id == op.entry_id)
-                if source == "agent" and current.agent_locked:
-                    reason = "protected" if current.protected else "hidden"
-                    reject(op, reason, f"That entry of {fragment.label} is {reason}.")
-                    continue
+            current = next(entry for entry in active if entry.entry_id == op.entry_id)
+            if reason := held(current):
+                reject(op, reason, f"That entry of {fragment.label} is {reason}.")
+            elif op.op == "retire":
                 emit(fragment, "retire", op.entry_id)
+            elif current.text != text:
+                emit(fragment, "revise", op.entry_id, text)
         elif op.op == "unretire":
             gone = view.retired.get(fragment.id, {}).get(op.entry_id)
             if gone is None:

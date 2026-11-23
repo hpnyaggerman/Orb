@@ -298,7 +298,7 @@ throughout.
 | Class | Tools | Behaviour |
 |---|---|---|
 | read | `read_context`, `list_characters`, `read_character`, `query_library`, `read_messages`, `list_worlds`, `list_lore_entries`, `list_active_lore_entries`, `list_personas`, `list_documents`, `read_document`, `read_chat_state`, `read_settings`, `list_banned_phrases`, `list_fragments`, `read_fragment`, `list_image_styles`, `view_image`, `search_web`, `read_web_page` | Runs at once; changes nothing. |
-| write | `set_pipeline_toggle`, `set_lore_entry`, `set_world`, `set_length_guard`, `set_active_persona`, `add_banned_phrase`, `create_mood_fragment`, `create_interactive_fragment`, `create_decision_fragment`, `set_mood_fragment`, `set_interactive_fragment`, `set_decision_fragment`, `create_lore_entry`, `create_character`, `create_world`, `create_persona`, `create_document`, `set_chat_world`, `checkpoint_chat`, `switch_branch`, `start_chat`, `set_chat`, `create_image`, `illustrate_reply`, `generate_speech` | Commits at once. |
+| write | `set_pipeline_toggle`, `set_lore_entry`, `set_world`, `set_length_guard`, `set_active_persona`, `add_banned_phrase`, `create_mood_fragment`, `create_interactive_fragment`, `create_decision_fragment`, `set_mood_fragment`, `set_interactive_fragment`, `set_decision_fragment`, `create_lore_entry`, `create_character`, `create_world`, `create_persona`, `create_document`, `set_chat_world`, `checkpoint_chat`, `switch_branch`, `start_chat`, `set_chat`, `add_state_entries`, `edit_state_entry`, `retire_state_entries`, `create_image`, `illustrate_reply`, `generate_speech` | Commits at once. |
 | confirm | `edit_character`, `edit_lore_entry`, `edit_persona`, `edit_message`, `edit_document`, `edit_mood_fragment`, `edit_interactive_fragment`, `delete_character`, `delete_chat`, `delete_message`, `delete_world`, `delete_lore_entry`, `delete_banned_phrase` | Stores a proposal and carries on; the user's Apply commits it after the run. |
 | handoff | `regenerate_reply`, `rewrite_reply`, `continue_chat`, `send_as_user`, `open_chat` | Checks a target and ends the run; the chat's own stream, or for `open_chat` the browser, does the work. |
 
@@ -311,13 +311,20 @@ switching one off removes a whole subject:
 | Group (`id`) | Tools |
 |---|---|
 | Characters and personas (`characters`) | `list_characters`, `read_character`, `list_personas`, `create_character`, `create_persona`, `set_active_persona`, `edit_character`, `edit_persona`, `delete_character` |
-| Chats and messages (`chats`) | `read_messages`, `read_chat_state`, `start_chat`, `set_chat`, `checkpoint_chat`, `switch_branch`, `edit_message`, `delete_chat`, `delete_message`, and the five handoffs |
+| Chats and messages (`chats`) | `read_messages`, `start_chat`, `set_chat`, `checkpoint_chat`, `switch_branch`, `edit_message`, `delete_chat`, `delete_message`, and the five handoffs |
+| Scene state (`state`) | `read_chat_state`, `add_state_entries`, `edit_state_entry`, `retire_state_entries` |
 | Worlds and lore (`lore`) | `list_worlds`, `list_lore_entries`, `list_active_lore_entries`, `create_world`, `create_lore_entry`, `set_world`, `set_lore_entry`, `set_chat_world`, `edit_lore_entry`, `delete_world`, `delete_lore_entry` |
 | Fragments (`fragments`) | The fragment reads, creates, setters and edits |
 | Settings and phrase bank (`settings`) | `read_settings`, `set_pipeline_toggle`, `set_length_guard`, `list_banned_phrases`, `add_banned_phrase`, `delete_banned_phrase` |
 | Documents (`documents`) | `list_documents`, `read_document`, `create_document`, `edit_document` |
 | Images and speech (`media`) | `list_image_styles`, `view_image`, `create_image`, `illustrate_reply`, `generate_speech` |
 | Web (`web`) | `search_web`, `read_web_page` |
+
+The three state writes (`tools/state.py`) change the entries of any state fragment of a chat: `add_state_entries` adds
+several to one fragment, `edit_state_entry` replaces one entry's text, `retire_state_entries` retires several of any
+fragments. They go through the State tab's own writer under the chat's lane, so a change is recorded as one made by hand
+and merged into the latest message's draft; a call changes everything it names or nothing. Protection binds them: an entry
+the user protected is refused, which `read_chat_state` marks, while one that is only hidden from the models is not.
 
 `read_context` and `query_library` are in no group and always offered. A tool
 declared without a group fails `build_tools`, so none can stay offered past the
@@ -948,7 +955,7 @@ proposal diffs, user text and tool lines are escaped.
 Committed resources are read again by id through the loaders that own them,
 as each `mutation` arrives and after an Apply: worlds and entries, the settings
 keys a toggle wrote (through the settings store's queue), characters, personas,
-the chat list, a chat's worlds, a branch change, the mood and interactive fragment lists (the
+the chat list, a chat's worlds, a branch change, the State tab of the chat in view, the mood and interactive fragment lists (the
 latter with the open chat's state), a document's row in the list and its page while it is the one open, and a message
 or media job's chat. A document open in the editor is saved before a run sent from it starts and before an Apply or an
 Undo of a change to it, so the tools read, and Apply compares, the text on screen; an Apply that cannot save it first

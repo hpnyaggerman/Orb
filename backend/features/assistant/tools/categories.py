@@ -45,7 +45,6 @@ CATEGORIES: tuple[ToolCategory, ...] = (
         frozenset(
             {
                 "read_messages",
-                "read_chat_state",
                 "start_chat",
                 "set_chat",
                 "checkpoint_chat",
@@ -60,6 +59,11 @@ CATEGORIES: tuple[ToolCategory, ...] = (
                 "open_chat",
             }
         ),
+    ),
+    ToolCategory(
+        "state",
+        "Scene state",
+        frozenset({"read_chat_state", "add_state_entries", "edit_state_entry", "retire_state_entries"}),
     ),
     ToolCategory(
         "lore",

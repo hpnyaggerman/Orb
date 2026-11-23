@@ -59,16 +59,17 @@ async def add_state_events(cid: str, message_id: int, events: Sequence[Mapping[s
         await db.commit()
 
 
-async def replace_manual_events(cid: str, message_id: int, fragment_id: str, events: Sequence[Mapping[str, Any]]) -> None:
-    """Replace one fragment's manual rows on *message_id* with *events*, in one transaction."""
+async def replace_manual_events(cid: str, message_id: int, drafts: Mapping[str, Sequence[Mapping[str, Any]]]) -> None:
+    """Replace the manual rows on *message_id* of each fragment in *drafts* with its events, in one transaction."""
     now = datetime.now(UTC).isoformat()
     async with get_db() as db:
         await db.execute("BEGIN IMMEDIATE")
-        await db.execute(
-            "DELETE FROM fragment_state_events WHERE message_id = ? AND fragment_id = ? AND manual = 1",
-            (message_id, fragment_id),
-        )
-        await db.executemany(_INSERT, [_row_values(cid, message_id, {**event, "manual": 1}, now) for event in events])
+        for fragment_id, events in drafts.items():
+            await db.execute(
+                "DELETE FROM fragment_state_events WHERE message_id = ? AND fragment_id = ? AND manual = 1",
+                (message_id, fragment_id),
+            )
+            await db.executemany(_INSERT, [_row_values(cid, message_id, {**event, "manual": 1}, now) for event in events])
         await db.commit()
 
 

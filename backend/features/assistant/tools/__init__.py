@@ -27,6 +27,7 @@ from .media import build_media_tools
 from .proposals import Proposal, apply_proposals, open_proposals, pending_note, revise_proposal, undo_proposals
 from .reads import build_read_tools
 from .setters import build_setter_tools
+from .state import build_state_tools
 from .targets import reply_target
 from .toggles import build_toggle_tools, switch_summary
 from .web import build_web_tools
@@ -78,6 +79,7 @@ def build_tools(
         *build_edit_tools(view, host, held),
         *build_delete_tools(view, host, held),
         *build_action_tools(view, host),
+        *build_state_tools(view, host),
         *build_web_tools(settings),
         # Last: they are left out of a run without media, and nothing after them then moves.
         *build_media_tools(view, media, host),

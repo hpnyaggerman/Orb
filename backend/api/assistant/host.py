@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import HTTPException
 from pydantic import BaseModel
 
+from ...core import StateOp
 from ...core.settings import Settings
 from ...database import delete_character_card, update_settings
 from ...database.models import ConversationRow
@@ -25,7 +26,7 @@ from ...features.assistant.tools import (
     SchemaName,
     ViewedImage,
 )
-from ...features.fragment_state import StateWriteError, state_panel
+from ...features.fragment_state import StateWriteError, apply_manual_ops, state_panel
 from ...pipeline import estimate_context_size, resolve_judge_config
 from ...pipeline.passes.judge import definition_problems
 from ...workflows import gpu_swap_host, list_workflows, set_workflow_toggle
@@ -120,6 +121,18 @@ class ApiHost:
 
     async def checkpoint_chat(self, conv: ConversationRow, title: str) -> ConversationRow | None:
         return await checkpoint_conversation(conv["id"], checkpoint_title(conv, title))
+
+    async def change_chat_state(self, cid: str, changes: Sequence[Mapping[str, str]]) -> Sequence[Mapping[str, Any]]:
+        ops = [
+            StateOp(change["op"], change["fragment_id"], text=change.get("text", ""), entry_id=change.get("entry_id", ""))
+            for change in changes
+        ]
+        try:
+            return await apply_manual_ops(cid, ops, keep_protected=True)
+        except StateWriteError as exc:
+            # Each refusal with what it was about: the entry's id, or the text that was to be added.
+            said = [f"{refusal.entry or repr(refusal.text[:60])}: {refusal.detail}" for refusal in exc.refusals]
+            raise HostRefusal(" ".join(said) or str(exc)) from None
 
     async def delete_character(self, character_id: str, with_chats: bool) -> bool:
         return await _refusing(delete_character_card(character_id, with_chats, idle_guard=deps.idle_chats_guard))

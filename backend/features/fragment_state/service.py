@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -14,6 +14,7 @@ from ...core import (
     StateEntry,
     StateFragment,
     StateOp,
+    StateRejection,
     draft_delta,
     fold_events,
     plan_state_ops,
@@ -22,11 +23,13 @@ from ...core import (
 
 
 class StateWriteError(ValueError):
-    """A manual operation that cannot be applied; ``status`` is the HTTP status to report."""
+    """A manual operation that cannot be applied; ``status`` is the HTTP status to report, and ``refusals`` is every
+    operation the planner refused, when it was the planner that refused."""
 
-    def __init__(self, message: str, *, status: int = 400) -> None:
+    def __init__(self, message: str, *, status: int = 400, refusals: Sequence[StateRejection] = ()) -> None:
         super().__init__(message)
         self.status = status
+        self.refusals = tuple(refusals)
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,8 +157,11 @@ async def state_history(cid: str, fragment_id: str) -> list[dict[str, Any]]:
     ]
 
 
-async def apply_manual_op(cid: str, op: StateOp) -> list[dict[str, Any]]:
-    """Validate and commit one user operation on the active branch's leaf."""
+async def apply_manual_ops(cid: str, ops: Sequence[StateOp], *, keep_protected: bool = False) -> list[dict[str, Any]]:
+    """Validate and commit operations on the active branch's leaf as the user's own: all of them, or none when one is refused.
+
+    *keep_protected* is for a writer that acts for the user and is bound by protection, which the user's own hand is not.
+    """
     conv = await db.get_conversation(cid)
     if conv is None:
         raise StateWriteError("Conversation not found", status=404)
@@ -163,33 +169,41 @@ async def apply_manual_op(cid: str, op: StateOp) -> list[dict[str, Any]]:
     if not leaf_id:
         raise StateWriteError("There is no message on this branch to anchor the change to.", status=409)
     configured = {item.fragment.id: item.fragment for item in await configured_state_fragments(conv)}
-    fragment = configured.get(op.fragment_id)
-    if fragment is None:
-        raise StateWriteError("That fragment no longer exists; its saved state is read-only.", status=409)
-    if op.op in ("set", "add", "revise") and not op.text.strip():
-        raise StateWriteError("The text is empty.")
+    for op in ops:
+        if op.fragment_id not in configured:
+            raise StateWriteError("That fragment no longer exists; its saved state is read-only.", status=409)
+        if op.op in ("set", "add", "revise") and not op.text.strip():
+            raise StateWriteError("The text is empty.")
+    touched = {op.fragment_id: configured[op.fragment_id] for op in ops}
 
     path = await db.get_active_path(cid)
     rows = await db.get_state_events_for_path(cid, [m["id"] for m in path])
-    draft = {
-        row["id"] for row in rows if row["message_id"] == int(leaf_id) and row["manual"] and row["fragment_id"] == fragment.id
-    }
+    draft = {row["id"] for row in rows if row["message_id"] == int(leaf_id) and row["manual"] and row["fragment_id"] in touched}
     base = fold_events(row for row in rows if row["id"] not in draft)
     view = fold_events(rows)
-    ops = [op]
-    if op.op in ("hide_all", "show_all"):
-        ops = [
-            StateOp(f"{op.op[:4]}_{reader}", fragment.id, entry_id=entry.entry_id)
-            for entry in view.active(fragment.id)
-            for reader in ("director", "writer")
-        ]
+    planned: list[StateOp] = []
+    for op in ops:
+        if op.op in ("hide_all", "show_all"):
+            planned += [
+                StateOp(f"{op.op[:4]}_{reader}", op.fragment_id, entry_id=entry.entry_id)
+                for entry in view.active(op.fragment_id)
+                for reader in ("director", "writer")
+            ]
+        else:
+            planned.append(op)
     cap = (await db.get_settings()).get("state_entry_cap", MAX_ACTIVE_ENTRIES)
-    events, rejections = plan_state_ops(ops, {fragment.id: fragment}, view, source="user", cap=cap)
+    events, rejections = plan_state_ops(planned, touched, view, source="user", cap=cap, keep_protected=keep_protected)
     if rejections:
-        rejection = rejections[0]
-        raise StateWriteError(rejection.detail or rejection.reason, status=422)
-    await db.replace_manual_events(cid, int(leaf_id), fragment.id, draft_delta(base, view, fragment))
+        # Nothing has been written yet, so one refusal leaves every fragment as it was.
+        raise StateWriteError(rejections[0].detail or rejections[0].reason, status=422, refusals=rejections)
+    drafts = {fragment.id: draft_delta(base, view, fragment) for fragment in touched.values()}
+    await db.replace_manual_events(cid, int(leaf_id), drafts)
     return events
+
+
+async def apply_manual_op(cid: str, op: StateOp) -> list[dict[str, Any]]:
+    """Validate and commit one user operation on the active branch's leaf."""
+    return await apply_manual_ops(cid, [op])
 
 
 async def delete_orphaned_state(cid: str, fragment_id: str) -> int:

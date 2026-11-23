@@ -2,4 +2,4 @@
 
 from __future__ import annotations
 
-from .service import StateWriteError, apply_manual_op, delete_orphaned_state, state_history, state_panel
+from .service import StateWriteError, apply_manual_op, apply_manual_ops, delete_orphaned_state, state_history, state_panel
