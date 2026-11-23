@@ -190,12 +190,18 @@ def _route_hub_downloads(hub) -> None:
     _hub_proxy = proxy
 
 
+def _hub():
+    """The hub library, with the part that holds its switches loaded: the package hands a part out only once it is imported."""
+    import huggingface_hub.constants  # noqa: PLC0415 -- deferred
+
+    return huggingface_hub
+
+
 def _fetch(repo_id: str, path: str, revision: str, local_name: str, sha256: str) -> None:
     """One file into ``data/models/<local_name>``, flattened and checked."""
-    import huggingface_hub  # noqa: PLC0415 -- deferred
-
-    _route_hub_downloads(huggingface_hub)
-    got = huggingface_hub.hf_hub_download(repo_id=repo_id, filename=path, revision=revision, local_dir=model_dir())
+    hub = _hub()
+    _route_hub_downloads(hub)
+    got = hub.hf_hub_download(repo_id=repo_id, filename=path, revision=revision, local_dir=model_dir())
     flat = os.path.join(model_dir(), local_name)
     if os.path.normpath(got) != os.path.normpath(flat):
         os.replace(got, flat)  # hf mirrors the repo's own gguf//GGUF/ nesting; we don't keep it

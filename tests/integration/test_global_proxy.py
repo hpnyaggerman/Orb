@@ -2,6 +2,7 @@
 
 import ast
 import sqlite3
+import subprocess
 import sys
 import types
 from importlib import import_module
@@ -251,6 +252,22 @@ def test_hub_downloads_get_the_librarys_own_client_with_the_proxy(monkeypatch):
     monkeypatch.setattr(assets, "_hub_xet_off", None)
     assets._route_hub_downloads(switched_off)
     assert switched_off.constants.HF_HUB_DISABLE_XET is True, "a library that came with Xet off keeps it off"
+
+
+def test_the_real_hub_library_takes_the_switches_in_a_fresh_process():
+    """The library hands out its parts on first use, which a stand-in for it cannot show."""
+    pytest.importorskip("huggingface_hub")
+    code = (
+        "from backend.core.outbound import set_global_proxy\n"
+        "from backend.inference.local_models import assets\n"
+        "hub = assets._hub()\n"
+        "set_global_proxy('http://127.0.0.1:9')\n"
+        "assets._route_hub_downloads(hub)\n"
+        "print(hub.constants.HF_HUB_DISABLE_XET)\n"
+    )
+    ran = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=BACKEND.parent, timeout=120)
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout.strip() == "True"
 
 
 async def test_the_edge_speech_engine_is_given_the_proxy_in_force(monkeypatch):
