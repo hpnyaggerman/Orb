@@ -146,7 +146,7 @@ class StateOperation(BaseModel):
     ]
     text: str = ""
     entry_id: str = ""
-    # For ``add``: the turn the entry is recorded for, when it is not the latest.
+    # The turn a list entry is recorded for: where ``add`` records it when not on the latest message, where ``revise`` moves it.
     turn: int | None = Field(default=None, ge=0)
 
 

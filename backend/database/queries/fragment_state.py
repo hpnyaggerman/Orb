@@ -73,6 +73,15 @@ async def replace_manual_events(cid: str, message_id: int, drafts: Mapping[str, 
         await db.commit()
 
 
+async def move_state_event(event_id: int, message_id: int) -> None:
+    """Anchor one event on *message_id* instead, as a change the user made by hand, which a regeneration of that message carries."""
+    async with get_db() as db:
+        await db.execute(
+            "UPDATE fragment_state_events SET message_id = ?, source = 'user', manual = 1 WHERE id = ?", (message_id, event_id)
+        )
+        await db.commit()
+
+
 async def get_state_events_for_path(cid: str, path_message_ids: Sequence[int]) -> list[FragmentStateEventRow]:
     """Return path events in path order, then insertion order within each message."""
     if not path_message_ids:

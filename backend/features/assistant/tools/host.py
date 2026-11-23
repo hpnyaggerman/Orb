@@ -87,9 +87,9 @@ class Writes(Protocol):
         self, cid: str, changes: Sequence[Mapping[str, str]], *, turn: int | None = None
     ) -> Sequence[Mapping[str, Any]]:
         """*changes*, each ``{"op", "fragment_id", "entry_id", "text"}``, made to chat *cid*'s scene state as the State tab
-        makes one by hand: all of them or none, and none to a protected entry. *turn* records added entries for that turn
-        of the kept branch instead of the latest message. The changes as recorded; a :class:`HostRefusal` names each one
-        refused."""
+        makes one by hand: all of them or none, and none to a protected entry. *turn* is a turn of the kept branch: added
+        entries are recorded for it instead of the latest message, and the one entry that is edited is recorded for it from
+        then on. The changes as recorded; a :class:`HostRefusal` names each one refused."""
         ...
 
 

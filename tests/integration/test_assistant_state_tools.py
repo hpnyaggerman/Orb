@@ -132,6 +132,46 @@ async def test_entries_are_added_for_an_earlier_turn_of_the_branch(chat):
     assert await _entries(chat, "trust") == {}
 
 
+async def test_an_edit_changes_the_turn_an_entry_is_recorded_for(chat):
+    parent = (await dbmod.get_active_path(CID))[-1]["id"]
+    for turn, (role, text) in enumerate([("user", "One."), ("assistant", "Two.")], start=1):
+        parent, _ = await dbmod.add_message(CID, role, text, turn, parent_id=parent, advance_leaf=True)
+    await _use("add_state_entries", fragment_id="notes", texts=["She fears water."])
+    note = (await _entries(chat, "notes"))["She fears water."]
+    assert note["first_turn"] == 2
+
+    # The turn alone: the text stays as it is.
+    moved = await _use("edit_state_entry", entry_id=note["entry_id"], turn=0)
+    assert moved.data["edited"] == {"entry_id": note["entry_id"], "fragment_id": "notes", "text": "She fears water.", "turn": 0}
+    assert "turn 0" in moved.summary and {"kind": "chat_state", "conversation_id": CID} in moved.committed
+    assert (await _entries(chat, "notes"))["She fears water."]["first_turn"] == 0
+
+    # Text and turn together.
+    both = await _use("edit_state_entry", entry_id=note["entry_id"], text="She fears deep water.", turn=1)
+    assert "turn 1" in both.summary
+    edited = (await _entries(chat, "notes"))["She fears deep water."]
+    assert (edited["first_turn"], edited["turn_index"]) == (1, 2)
+
+    # As it already is: nothing changes, and nothing is reported as changed.
+    same = await _use("edit_state_entry", entry_id=note["entry_id"], turn=1)
+    assert "nothing changed" in same.summary and not same.committed
+
+    with pytest.raises(ToolFailure, match="new text, the turn"):
+        await _use("edit_state_entry", entry_id=note["entry_id"])
+    with pytest.raises(ToolFailure, match="no turn 9.*Nothing was changed"):
+        await _use("edit_state_entry", entry_id=note["entry_id"], turn=9)
+
+    # A protected entry keeps its turn, and a one-value fragment's value takes none.
+    await _by_hand(chat, fragment_id="notes", op="protect", entry_id=note["entry_id"])
+    with pytest.raises(ToolFailure, match="protected.*Nothing was changed"):
+        await _use("edit_state_entry", entry_id=note["entry_id"], turn=0)
+    assert (await _entries(chat, "notes"))["She fears deep water."]["first_turn"] == 1
+    await _use("add_state_entries", fragment_id="trust", texts=["wary"])
+    value = (await _entries(chat, "trust"))["wary"]
+    with pytest.raises(ToolFailure, match="list entry.*Nothing was changed"):
+        await _use("edit_state_entry", entry_id=value["entry_id"], turn=0)
+
+
 async def test_a_one_value_fragment_takes_a_value_only_while_it_has_none(chat):
     await _use("add_state_entries", fragment_id="trust", texts=["wary"])
     assert set(await _entries(chat, "trust")) == {"wary"}

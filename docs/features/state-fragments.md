@@ -54,8 +54,9 @@ Open **Inspector → State** to see saved facts and who last changed them. You c
 
 Your edits belong to the latest message. An entry you add to a list can be
 recorded for an earlier turn instead: pick the turn in the editor, and the
-entry belongs to that turn's message. Wait until reply generation finishes
-before editing.
+entry belongs to that turn's message. Editing the entry lets you pick another
+turn, no later than the turn of its next change. Wait until reply generation
+finishes before editing.
 
 A fragment that is switched off keeps its saved facts, and you can still change
 them here. Deleted fragments leave their saved facts here read-only; **Delete

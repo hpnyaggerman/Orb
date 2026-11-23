@@ -1,7 +1,7 @@
 """The assistant's writes to a chat's scene state: entries of any state fragment added, edited and retired.
 
 They go through the State tab's own writer under the chat's lane, so a change is recorded as one the user made by hand and is
-merged into the latest message's draft like one, or, for entries added for an earlier turn, recorded on that turn's message.
+merged into the latest message's draft like one, or, where a turn is named, recorded on that turn's message.
 Protection binds them: a protected entry is left as it is, and one refusal keeps a whole call from changing anything.
 """
 
@@ -52,10 +52,16 @@ class _Edit(ToolArguments):
     conversation_id: str = chat_field()
     entry_id: str = Field(min_length=1, max_length=ID_CHARS, description="The entry, by its entry_id.")
     text: str = Field(
-        min_length=1, max_length=MAX_STATE_TEXT_CHARS, description=f"Its new text, at most {MAX_STATE_TEXT_CHARS} characters."
+        default="",
+        max_length=MAX_STATE_TEXT_CHARS,
+        description=f"Its new text, at most {MAX_STATE_TEXT_CHARS} characters. Empty keeps the text it has.",
     )
-
-    _blank = field_validator("text")(not_blank)
+    turn: int = Field(
+        default=-1,
+        ge=-1,
+        description="For a list entry: the turn it is recorded for from now on, a turn_index read_messages gives for a "
+        "message on the kept branch (not its #N), no later than the entry's next change. -1 leaves its turn.",
+    )
 
 
 class _Retire(ToolArguments):
@@ -153,20 +159,32 @@ def build_state_tools(view: ViewContext, host: AssistantHost) -> list[AssistantT
     @tools.add(
         "write",
         _Edit,
-        f"Replace the text of one entry of a chat's scene state; the entry keeps its id. {_PROTECTED}",
+        "Replace the text of one entry of a chat's scene state, change the turn a list entry is recorded for, or both; the "
+        f"entry keeps its id. {_PROTECTED}",
         idempotent=True,
     )
     async def edit_state_entry(args: _Edit) -> ToolOutput:
         cid = chat_id(args.conversation_id, view)
+        text = args.text.strip()
+        turn = None if args.turn < 0 else args.turn
+        if not text and turn is None:
+            raise ToolFailure("Give the entry's new text, the turn it is recorded for, or both.")
         async with admitted(cid) as (conv, fragments):
-            fragment, _entry = located(fragments, args.entry_id)
-            change = {"op": "revise", "fragment_id": fragment["fragment_id"], "entry_id": args.entry_id, "text": args.text}
-            made = await changed(conv, [change])
+            fragment, entry = located(fragments, args.entry_id)
+            text = text or entry["text"]
+            change = {"op": "revise", "fragment_id": fragment["fragment_id"], "entry_id": args.entry_id, "text": text}
+            made = await changed(conv, [change], turn)
         label = clip(fragment["label"], _LABEL_CHARS)
-        data = {"edited": {"entry_id": args.entry_id, "fragment_id": fragment["fragment_id"], "text": args.text.strip()}}
+        moved = turn is not None and turn != entry["first_turn"]
+        edited = {"entry_id": args.entry_id, "fragment_id": fragment["fragment_id"], "text": text}
+        data = {"edited": {**edited, "turn": turn} if moved else edited}
+        if not made and not moved:
+            had = "that text" if turn is None else f"that text and turn {turn}"
+            return ToolOutput(data, f"That entry of {label} already had {had}; nothing changed.", {"conversation_id": cid})
+        where = f"an entry of {label} of {quoted(conv['title'])}"
         if not made:
-            return ToolOutput(data, f"That entry of {label} already had that text; nothing changed.", {"conversation_id": cid})
-        return wrote(data, f"Edited an entry of {label} of {quoted(conv['title'])}.", cid)
+            return wrote(data, f"Recorded {where} for turn {turn}.", cid)
+        return wrote(data, f"Edited {where}{f' and recorded it for turn {turn}' if moved else ''}.", cid)
 
     @tools.add(
         "write",

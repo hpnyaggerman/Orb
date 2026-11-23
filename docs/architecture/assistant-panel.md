@@ -321,11 +321,13 @@ switching one off removes a whole subject:
 | Web (`web`) | `search_web`, `read_web_page` |
 
 The three state writes (`tools/state.py`) change the entries of any state fragment of a chat: `add_state_entries` adds
-several to one fragment, `edit_state_entry` replaces one entry's text, `retire_state_entries` retires several of any
-fragments. They go through the State tab's own writer under the chat's lane, so a change is recorded as one made by hand
-and merged into the latest message's draft; a call changes everything it names or nothing. With `turn`, `add_state_entries`
-records a list's entries for an earlier turn of the kept branch, on that turn's message. Protection binds them: an entry
-the user protected is refused, which `read_chat_state` marks, while one that is only hidden from the models is not.
+several to one fragment, `edit_state_entry` replaces one entry's text or changes the turn a list entry is recorded for,
+`retire_state_entries` retires several of any fragments. They go through the State tab's own writer under the chat's lane,
+so a change is recorded as one made by hand and merged into the latest message's draft; a call changes everything it names
+or nothing. With `turn`, `add_state_entries` records a list's entries for an earlier turn of the kept branch, on that turn's
+message, and `edit_state_entry` moves an entry's record there, no further than the entry's next change. Protection binds
+them: an entry the user protected is refused, which `read_chat_state` marks, while one that is only hidden from the models
+is not.
 
 `read_context` and `query_library` are in no group and always offered. A tool
 declared without a group fails `build_tools`, so none can stay offered past the
@@ -387,7 +389,7 @@ searches a branch the user left. Each message carries its `number`, the `#N`
 the chat window shows, and every summary naming a message uses it rather than
 the id; `number` reads one message by its `#N`, so a request that names one
 never pages to find its id. A message also carries its `turn_index`, the turn
-`add_state_entries` can record an entry for. `list_active_lore_entries` lists the entries in effect
+`add_state_entries` and `edit_state_entry` can record an entry for. `list_active_lore_entries` lists the entries in effect
 for a chat, overlays resolved as the prompt resolves them; nothing records which
 of them a given reply drew on. `read_character` reads the alternate greetings
 together, each shortened only as far as the list must be to fit, and with

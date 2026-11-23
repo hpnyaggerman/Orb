@@ -100,6 +100,7 @@ from .queries.fragment_state import (
     get_state_events_for_message,
     get_state_events_for_messages,
     get_state_events_for_path,
+    move_state_event,
     replace_manual_events,
     snapshot_state_to_message,
 )

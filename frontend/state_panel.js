@@ -36,8 +36,9 @@ let panel = null;
 let panelConvId = null;
 let loadSeq = 0;
 // The one open inline editor: { fragmentId, op: "set" | "add" | "revise", entryId, text, turn }. ``text`` is the live draft,
-// so a re-render (a finished turn, a history load) keeps what the user typed. ``turn`` is the turn an added entry is
-// recorded for, null for the latest message.
+// so a re-render (a finished turn, a history load) keeps what the user typed. ``turn`` is the turn a list entry is
+// recorded for: null for an added one that goes onto the latest message, and the turn an edited one has until another is
+// picked.
 let editing = null;
 // Set when an editor opens, so only that render takes focus.
 let focusEditor = false;
@@ -88,7 +89,9 @@ function dropStaleEditor() {
   const offered =
     op === "revise" ? f?.entries.some((e) => e.entry_id === entryId) : f?.mode === (op === "add" ? "entries" : "value");
   if (!offered || f.read_only) editing = null;
-  else if (editing.turn != null && !panel.turns.some((t) => t.turn_index === editing.turn)) editing.turn = null;
+  else if (editing.turn != null && !panel.turns.some((t) => t.turn_index === editing.turn)) {
+    editing.turn = op === "revise" ? firstTurn(f, entryId) : null;
+  }
 }
 
 /** Reload state for the active conversation and refresh the State tab if it is showing. */
@@ -159,8 +162,8 @@ function render() {
   }
 }
 
-function openEditor(fragmentId, op, entryId, text) {
-  editing = { fragmentId, op, entryId, text, turn: null };
+function openEditor(fragmentId, op, entryId, text, turn = null) {
+  editing = { fragmentId, op, entryId, text, turn };
   focusEditor = true;
   render();
 }
@@ -200,7 +203,15 @@ function describe(f) {
 
 function entryMeta(entry) {
   const parts = [];
-  if (entry.turn_index != null) parts.push(`Turn ${entry.turn_index}`);
+  if (entry.turn_index != null) {
+    // The turn the entry is recorded for, and the turn its text was last changed when that is another.
+    const first = entry.first_turn;
+    parts.push(
+      first != null && first !== entry.turn_index
+        ? `Turn ${first}, edited turn ${entry.turn_index}`
+        : `Turn ${entry.turn_index}`,
+    );
+  }
   parts.push(SOURCE_LABELS[entry.source] || entry.source);
   if (entry.hidden_director) parts.push("Hidden from Director");
   if (entry.hidden_writer) parts.push("Hidden from Writer");
@@ -232,34 +243,43 @@ function isEditing(f, op, entryId = "") {
   return editing?.fragmentId === f.fragment_id && editing.op === op && (editing.entryId || "") === entryId;
 }
 
-/** For an entry being added: the turn it is recorded for, the latest message unless an earlier one is picked. */
+/** The turn an entry's record sits on, which is the one it is recorded for. */
+function firstTurn(f, entryId) {
+  return f.entries.find((e) => e.entry_id === entryId)?.first_turn ?? null;
+}
+
+/** The turn a list entry is recorded for: an added one's is the latest message unless another is picked, an edited one's is its own. */
 function turnSelectHtml() {
   const turns = panel.turns;
   if (turns.length < 2) return "";
   const last = turns.length - 1;
   const options = turns
     .map((t, i) => {
+      // An added entry goes onto whichever message is the latest when it is saved, so that choice names no turn.
+      const latest = editing.op === "add" && i === last;
       // #N is the number the chat window gives the message: its place on the branch.
       const where = `${t.turn_index} (#${i + 1})`;
-      const label =
-        i === last ? `Latest: turn ${where}` : `Turn ${where} - ${t.role === "user" ? "You" : "Reply"}: ${t.preview}`;
-      const chosen = i === last ? editing.turn == null : editing.turn === t.turn_index;
-      return `<option value="${i === last ? "" : t.turn_index}"${chosen ? " selected" : ""}>${esc(label)}</option>`;
+      const label = latest
+        ? `Latest: turn ${where}`
+        : `Turn ${where} - ${t.role === "user" ? "You" : "Reply"}: ${t.preview}`;
+      const chosen = latest ? editing.turn == null : editing.turn === t.turn_index;
+      return `<option value="${latest ? "" : t.turn_index}"${chosen ? " selected" : ""}>${esc(label)}</option>`;
     })
     .reverse()
     .join("");
-  return `<label class="state-editor-turn" title="The turn the entry is recorded for. Editing it later shows the turn of the edit.">
+  return `<label class="state-editor-turn" title="The turn the entry is recorded for. A later change of its text shows the turn of that change.">
       <span class="state-entry-meta">For</span>
       <select class="state-editor-turn-select">${options}</select>
     </label>`;
 }
 
 function editorHtml() {
-  const { text, op } = editing;
+  const { text, op, fragmentId } = editing;
   const limit = panel.limits.text;
+  const list = panel.fragments.find((f) => f.fragment_id === fragmentId)?.mode === "entries";
   return `<div class="state-editor">
     <textarea class="state-editor-input" rows="3" maxlength="${limit}">${esc(text)}</textarea>
-    ${op === "add" ? turnSelectHtml() : ""}
+    ${list && (op === "add" || op === "revise") ? turnSelectHtml() : ""}
     <div class="state-editor-foot">
       <span class="state-editor-count">${text.length}/${limit}</span>
       ${button("cancel", "Cancel")}${button("save", "Save", { cls: "btn-accent" })}
@@ -407,7 +427,7 @@ async function applyOperation(body) {
     historyGen++;
     updateStateTab();
     render();
-    if (result.changes?.length) announceStateChanged();
+    if (result.changes?.length || body.turn != null) announceStateChanged();
     await Promise.all([...historyOpen].map(loadHistory));
   } catch (e) {
     toast(e.message, true);
@@ -429,7 +449,11 @@ function save() {
     return;
   }
   const { fragmentId, op, entryId, turn } = editing;
-  applyOperation({ fragment_id: fragmentId, op, text, entry_id: entryId, ...(turn == null ? {} : { turn }) });
+  const body = { fragment_id: fragmentId, op, text, entry_id: entryId };
+  // A turn is sent where it changes something: with an added entry always, with an edited one when it is another.
+  const f = panel.fragments.find((x) => x.fragment_id === fragmentId);
+  if (turn != null && (op === "add" || turn !== firstTurn(f, entryId))) body.turn = turn;
+  applyOperation(body);
 }
 
 function deleteOrphan(fragmentId) {
@@ -483,9 +507,11 @@ function onClick(e) {
     case "add":
       openEditor(fragmentId, "add", "", "");
       break;
-    case "revise":
-      openEditor(fragmentId, "revise", entryId, entries.find((e) => e.entry_id === entryId)?.text || "");
+    case "revise": {
+      const entry = entries.find((e) => e.entry_id === entryId);
+      openEditor(fragmentId, "revise", entryId, entry?.text || "", entry?.first_turn ?? null);
       break;
+    }
     case "cancel":
       editing = null;
       render();
