@@ -83,10 +83,13 @@ class Writes(Protocol):
         """A copy of *conv*'s kept branch as a new chat; an empty *title* names it after the chat."""
         ...
 
-    async def change_chat_state(self, cid: str, changes: Sequence[Mapping[str, str]]) -> Sequence[Mapping[str, Any]]:
+    async def change_chat_state(
+        self, cid: str, changes: Sequence[Mapping[str, str]], *, turn: int | None = None
+    ) -> Sequence[Mapping[str, Any]]:
         """*changes*, each ``{"op", "fragment_id", "entry_id", "text"}``, made to chat *cid*'s scene state as the State tab
-        makes one by hand: all of them or none, and none to a protected entry. The changes as recorded; a
-        :class:`HostRefusal` names each one refused."""
+        makes one by hand: all of them or none, and none to a protected entry. *turn* records added entries for that turn
+        of the kept branch instead of the latest message. The changes as recorded; a :class:`HostRefusal` names each one
+        refused."""
         ...
 
 

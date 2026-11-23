@@ -122,13 +122,15 @@ class ApiHost:
     async def checkpoint_chat(self, conv: ConversationRow, title: str) -> ConversationRow | None:
         return await checkpoint_conversation(conv["id"], checkpoint_title(conv, title))
 
-    async def change_chat_state(self, cid: str, changes: Sequence[Mapping[str, str]]) -> Sequence[Mapping[str, Any]]:
+    async def change_chat_state(
+        self, cid: str, changes: Sequence[Mapping[str, str]], *, turn: int | None = None
+    ) -> Sequence[Mapping[str, Any]]:
         ops = [
             StateOp(change["op"], change["fragment_id"], text=change.get("text", ""), entry_id=change.get("entry_id", ""))
             for change in changes
         ]
         try:
-            return await apply_manual_ops(cid, ops, keep_protected=True)
+            return await apply_manual_ops(cid, ops, keep_protected=True, at_turn=turn)
         except StateWriteError as exc:
             # Each refusal with what it was about: the entry's id, or the text that was to be added.
             said = [f"{refusal.entry or repr(refusal.text[:60])}: {refusal.detail}" for refusal in exc.refusals]

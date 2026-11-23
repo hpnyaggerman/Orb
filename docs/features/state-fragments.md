@@ -52,7 +52,9 @@ Open **Inspector → State** to see saved facts and who last changed them. You c
 - Add, edit, or retire list entries.
 - Open **History** to see changes on this branch.
 
-Your edits belong to the latest message. Wait until reply generation finishes
+Your edits belong to the latest message. An entry you add to a list can be
+recorded for an earlier turn instead: pick the turn in the editor, and the
+entry belongs to that turn's message. Wait until reply generation finishes
 before editing.
 
 A fragment that is switched off keeps its saved facts, and you can still change

@@ -57,6 +57,10 @@ async def configured_state_fragments(conv: Mapping[str, Any]) -> list[Configured
     return out
 
 
+# As much of a message as tells the turns of a branch apart where one is picked.
+_PREVIEW_CHARS = 60
+
+
 def _entry_projection(entry: StateEntry, turns: Mapping[int, int]) -> dict[str, Any]:
     return {
         "entry_id": entry.entry_id,
@@ -134,6 +138,15 @@ async def state_panel(cid: str) -> dict[str, Any]:
         "fragments": fragments,
         "has_state": bool(events),
         "limits": {"text": MAX_STATE_TEXT_CHARS, "entries": cap},
+        # The branch's messages, oldest first: the turns an added entry can be recorded for.
+        "turns": [
+            {
+                "turn_index": m["turn_index"],
+                "role": m["role"],
+                "preview": " ".join((m["content"] or "").split())[:_PREVIEW_CHARS],
+            }
+            for m in path
+        ],
     }
 
 
@@ -157,10 +170,14 @@ async def state_history(cid: str, fragment_id: str) -> list[dict[str, Any]]:
     ]
 
 
-async def apply_manual_ops(cid: str, ops: Sequence[StateOp], *, keep_protected: bool = False) -> list[dict[str, Any]]:
+async def apply_manual_ops(
+    cid: str, ops: Sequence[StateOp], *, keep_protected: bool = False, at_turn: int | None = None
+) -> list[dict[str, Any]]:
     """Validate and commit operations on the active branch's leaf as the user's own: all of them, or none when one is refused.
 
     *keep_protected* is for a writer that acts for the user and is bound by protection, which the user's own hand is not.
+    *at_turn* records added entries for an earlier turn of the branch: on that turn's message, so that the turn they were
+    first recorded at is the one chosen, while a later edit, made on the latest message, still shows its own turn.
     """
     conv = await db.get_conversation(cid)
     if conv is None:
@@ -177,6 +194,14 @@ async def apply_manual_ops(cid: str, ops: Sequence[StateOp], *, keep_protected: 
     touched = {op.fragment_id: configured[op.fragment_id] for op in ops}
 
     path = await db.get_active_path(cid)
+    anchor = int(leaf_id)
+    if at_turn is not None:
+        if any(op.op != "add" for op in ops):
+            raise StateWriteError("Only an entry added to a list takes a turn.", status=422)
+        chosen = next((m["id"] for m in reversed(path) if m["turn_index"] == at_turn), None)
+        if chosen is None:
+            raise StateWriteError(f"This branch has no turn {at_turn}.", status=422)
+        anchor = int(chosen)
     rows = await db.get_state_events_for_path(cid, [m["id"] for m in path])
     draft = {row["id"] for row in rows if row["message_id"] == int(leaf_id) and row["manual"] and row["fragment_id"] in touched}
     base = fold_events(row for row in rows if row["id"] not in draft)
@@ -196,14 +221,18 @@ async def apply_manual_ops(cid: str, ops: Sequence[StateOp], *, keep_protected: 
     if rejections:
         # Nothing has been written yet, so one refusal leaves every fragment as it was.
         raise StateWriteError(rejections[0].detail or rejections[0].reason, status=422, refusals=rejections)
+    if anchor != int(leaf_id):
+        # Only the latest message has a draft that merges changes; an earlier turn's message takes the entry as a row of its own.
+        await db.add_state_events(cid, anchor, [{**event, "manual": 1} for event in events])
+        return events
     drafts = {fragment.id: draft_delta(base, view, fragment) for fragment in touched.values()}
     await db.replace_manual_events(cid, int(leaf_id), drafts)
     return events
 
 
-async def apply_manual_op(cid: str, op: StateOp) -> list[dict[str, Any]]:
-    """Validate and commit one user operation on the active branch's leaf."""
-    return await apply_manual_ops(cid, [op])
+async def apply_manual_op(cid: str, op: StateOp, *, at_turn: int | None = None) -> list[dict[str, Any]]:
+    """Validate and commit one user operation on the active branch's leaf, or an added entry on the message of *at_turn*."""
+    return await apply_manual_ops(cid, [op], at_turn=at_turn)
 
 
 async def delete_orphaned_state(cid: str, fragment_id: str) -> int:

@@ -361,7 +361,7 @@ async def test_messages_follow_the_kept_branch_while_sql_sees_every_branch_and_n
     data, encoded = await _use(tools, "read_messages")
     assert len(data["messages"]) == MAX_MESSAGES and data["truncated"] is True
     assert data["messages"][-1]["content"] == "final kept line" and "abandoned draft" not in encoded
-    assert set(data["messages"][0]) == {"id", "number", "role", "content"}
+    assert set(data["messages"][0]) == {"id", "number", "turn_index", "role", "content"}
 
     found, _ = await _use(
         tools, "query_library", sql="SELECT id, conversation_id FROM messages WHERE content = 'abandoned draft'"

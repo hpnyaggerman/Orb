@@ -494,6 +494,7 @@ def build_read_tools(settings: Settings, view: ViewContext, host: AssistantHost)
             row = {
                 "id": message["id"],
                 "number": numbers[message["id"]],
+                "turn_index": message["turn_index"],
                 "role": message["role"],
                 **({"speaker": clip(speaker, _QUERY_CHARS)} if speaker else {}),
                 "content": clip(message["content"], _MESSAGE_CHARS),
@@ -537,7 +538,7 @@ def build_read_tools(settings: Settings, view: ViewContext, host: AssistantHost)
         number = next((index + 1 for index, row in enumerate(path) if row["id"] == message["id"]), None)
         head = {
             "id": message["id"],
-            **({"number": number} if number else {"on_kept_branch": False}),
+            **({"number": number, "turn_index": message["turn_index"]} if number else {"on_kept_branch": False}),
             "role": message["role"],
             **({"speaker": clip(speaker, _QUERY_CHARS)} if speaker else {}),
             **(await listed_images([message["id"]])).get(message["id"], {}),

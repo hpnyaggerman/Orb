@@ -47,7 +47,8 @@ async def api_apply_state_operation(
         if not idle:
             raise HTTPException(status_code=409, detail=_BUSY)
         try:
-            events = await apply_manual_op(cid, StateOp(data.op, data.fragment_id, text=data.text, entry_id=data.entry_id))
+            op = StateOp(data.op, data.fragment_id, text=data.text, entry_id=data.entry_id)
+            events = await apply_manual_op(cid, op, at_turn=data.turn)
         except StateWriteError as error:
             raise _http_error(error) from error
     return {"changes": events, "state": await state_panel(cid)}

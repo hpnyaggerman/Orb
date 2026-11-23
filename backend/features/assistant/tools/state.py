@@ -1,8 +1,8 @@
 """The assistant's writes to a chat's scene state: entries of any state fragment added, edited and retired.
 
 They go through the State tab's own writer under the chat's lane, so a change is recorded as one the user made by hand and is
-merged into the latest message's draft like one. Protection binds them: a protected entry is left as it is, and one refusal
-keeps a whole call from changing anything.
+merged into the latest message's draft like one, or, for entries added for an earlier turn, recorded on that turn's message.
+Protection binds them: a protected entry is left as it is, and one refusal keeps a whole call from changing anything.
 """
 
 from __future__ import annotations
@@ -37,6 +37,12 @@ class _Add(ToolArguments):
         max_length=_PER_CALL,
         description=f"One fact per entry, each at most {MAX_STATE_TEXT_CHARS} characters. A fragment that holds one value "
         "takes one text, and only while it has no value.",
+    )
+    turn: int = Field(
+        default=-1,
+        ge=-1,
+        description="For a list: the turn the entries are recorded for, a turn_index read_messages gives for a message on "
+        "the kept branch (not its #N). -1 records them for the latest message.",
     )
 
     _blank = field_validator("texts")(not_blank)
@@ -98,9 +104,11 @@ def build_state_tools(view: ViewContext, host: AssistantHost) -> list[AssistantT
             )
         return fragment, entry
 
-    async def changed(conv: ConversationRow, changes: Sequence[Mapping[str, str]]) -> Sequence[Mapping[str, Any]]:
+    async def changed(
+        conv: ConversationRow, changes: Sequence[Mapping[str, str]], turn: int | None = None
+    ) -> Sequence[Mapping[str, Any]]:
         try:
-            return await host.change_chat_state(conv["id"], changes)
+            return await host.change_chat_state(conv["id"], changes, turn=turn)
         except HostRefusal as exc:
             raise ToolFailure(f"{exc} Nothing was changed.") from None
 
@@ -128,17 +136,19 @@ def build_state_tools(view: ViewContext, host: AssistantHost) -> list[AssistantT
                 if fragment["entries"]:
                     raise ToolFailure(f"{label} already holds a value; edit_state_entry changes it. Nothing was changed.")
             op = "set" if fragment["mode"] == "value" else "add"
+            turn = None if args.turn < 0 else args.turn
             made = await changed(
-                conv, [{"op": op, "fragment_id": fragment["fragment_id"], "text": text} for text in args.texts]
+                conv, [{"op": op, "fragment_id": fragment["fragment_id"], "text": text} for text in args.texts], turn
             )
         added = [{"entry_id": event["entry_id"], "text": event["text"]} for event in made if event["op"] == "add"]
-        data = {"fragment_id": fragment["fragment_id"], "added": added}
+        data = {"fragment_id": fragment["fragment_id"], "added": added, **({} if turn is None else {"turn": turn})}
         if not added:
             return ToolOutput(
                 data, f"{label} of {quoted(conv['title'])} already had that; nothing changed.", {"conversation_id": cid}
             )
         count = "1 entry" if len(added) == 1 else f"{len(added)} entries"
-        return wrote(data, f"Added {count} to {label} of {quoted(conv['title'])}.", cid)
+        when = "" if turn is None else f", for turn {turn}"
+        return wrote(data, f"Added {count} to {label} of {quoted(conv['title'])}{when}.", cid)
 
     @tools.add(
         "write",

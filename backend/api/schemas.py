@@ -146,6 +146,8 @@ class StateOperation(BaseModel):
     ]
     text: str = ""
     entry_id: str = ""
+    # For ``add``: the turn the entry is recorded for, when it is not the latest.
+    turn: int | None = Field(default=None, ge=0)
 
 
 class WorkflowConfigUpdate(BaseModel):

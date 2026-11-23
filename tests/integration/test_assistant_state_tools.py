@@ -104,6 +104,34 @@ async def test_entries_are_added_to_any_fragment_several_at_once(chat):
         await _use("add_state_entries", fragment_id="nowhere", texts=["x"])
 
 
+async def test_entries_are_added_for_an_earlier_turn_of_the_branch(chat):
+    parent = (await dbmod.get_active_path(CID))[-1]["id"]
+    for turn, (role, text) in enumerate([("user", "One."), ("assistant", "Two.")], start=1):
+        parent, _ = await dbmod.add_message(CID, role, text, turn, parent_id=parent, advance_leaf=True)
+
+    read = (await _use("read_messages")).data["messages"]
+    assert [(row["number"], row["turn_index"]) for row in read] == [(1, 0), (2, 1), (3, 2)], "a message names its turn"
+
+    added = await _use("add_state_entries", fragment_id="notes", texts=["She fears water."], turn=1)
+    assert added.data["turn"] == 1 and "turn 1" in added.summary
+    note = (await _entries(chat, "notes"))["She fears water."]
+    assert (note["first_turn"], note["turn_index"]) == (1, 1)
+
+    await _use("edit_state_entry", entry_id=note["entry_id"], text="She fears deep water.")
+    edited = (await _entries(chat, "notes"))["She fears deep water."]
+    assert (edited["first_turn"], edited["turn_index"]) == (1, 2), "an edit shows the turn it was made at"
+
+    latest = await _use("add_state_entries", fragment_id="notes", texts=["Of now."])
+    assert "turn" not in latest.data
+    assert (await _entries(chat, "notes"))["Of now."]["first_turn"] == 2
+
+    with pytest.raises(ToolFailure, match="no turn 9.*Nothing was changed"):
+        await _use("add_state_entries", fragment_id="notes", texts=["Never."], turn=9)
+    with pytest.raises(ToolFailure, match="added to a list.*Nothing was changed"):
+        await _use("add_state_entries", fragment_id="trust", texts=["wary"], turn=1)
+    assert await _entries(chat, "trust") == {}
+
+
 async def test_a_one_value_fragment_takes_a_value_only_while_it_has_none(chat):
     await _use("add_state_entries", fragment_id="trust", texts=["wary"])
     assert set(await _entries(chat, "trust")) == {"wary"}

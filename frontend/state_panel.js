@@ -35,8 +35,9 @@ const ENTRY_ACTIONS = new Set([
 let panel = null;
 let panelConvId = null;
 let loadSeq = 0;
-// The one open inline editor: { fragmentId, op: "set" | "add" | "revise", entryId, text }. ``text`` is the live draft,
-// so a re-render (a finished turn, a history load) keeps what the user typed.
+// The one open inline editor: { fragmentId, op: "set" | "add" | "revise", entryId, text, turn }. ``text`` is the live draft,
+// so a re-render (a finished turn, a history load) keeps what the user typed. ``turn`` is the turn an added entry is
+// recorded for, null for the latest message.
 let editing = null;
 // Set when an editor opens, so only that render takes focus.
 let focusEditor = false;
@@ -87,6 +88,7 @@ function dropStaleEditor() {
   const offered =
     op === "revise" ? f?.entries.some((e) => e.entry_id === entryId) : f?.mode === (op === "add" ? "entries" : "value");
   if (!offered || f.read_only) editing = null;
+  else if (editing.turn != null && !panel.turns.some((t) => t.turn_index === editing.turn)) editing.turn = null;
 }
 
 /** Reload state for the active conversation and refresh the State tab if it is showing. */
@@ -158,7 +160,7 @@ function render() {
 }
 
 function openEditor(fragmentId, op, entryId, text) {
-  editing = { fragmentId, op, entryId, text };
+  editing = { fragmentId, op, entryId, text, turn: null };
   focusEditor = true;
   render();
 }
@@ -230,11 +232,34 @@ function isEditing(f, op, entryId = "") {
   return editing?.fragmentId === f.fragment_id && editing.op === op && (editing.entryId || "") === entryId;
 }
 
+/** For an entry being added: the turn it is recorded for, the latest message unless an earlier one is picked. */
+function turnSelectHtml() {
+  const turns = panel.turns;
+  if (turns.length < 2) return "";
+  const last = turns.length - 1;
+  const options = turns
+    .map((t, i) => {
+      // #N is the number the chat window gives the message: its place on the branch.
+      const where = `${t.turn_index} (#${i + 1})`;
+      const label =
+        i === last ? `Latest: turn ${where}` : `Turn ${where} - ${t.role === "user" ? "You" : "Reply"}: ${t.preview}`;
+      const chosen = i === last ? editing.turn == null : editing.turn === t.turn_index;
+      return `<option value="${i === last ? "" : t.turn_index}"${chosen ? " selected" : ""}>${esc(label)}</option>`;
+    })
+    .reverse()
+    .join("");
+  return `<label class="state-editor-turn" title="The turn the entry is recorded for. Editing it later shows the turn of the edit.">
+      <span class="state-entry-meta">For</span>
+      <select class="state-editor-turn-select">${options}</select>
+    </label>`;
+}
+
 function editorHtml() {
-  const { text } = editing;
+  const { text, op } = editing;
   const limit = panel.limits.text;
   return `<div class="state-editor">
     <textarea class="state-editor-input" rows="3" maxlength="${limit}">${esc(text)}</textarea>
+    ${op === "add" ? turnSelectHtml() : ""}
     <div class="state-editor-foot">
       <span class="state-editor-count">${text.length}/${limit}</span>
       ${button("cancel", "Cancel")}${button("save", "Save", { cls: "btn-accent" })}
@@ -403,8 +428,8 @@ function save() {
     toast("The text is empty.", true);
     return;
   }
-  const { fragmentId, op, entryId } = editing;
-  applyOperation({ fragment_id: fragmentId, op, text, entry_id: entryId });
+  const { fragmentId, op, entryId, turn } = editing;
+  applyOperation({ fragment_id: fragmentId, op, text, entry_id: entryId, ...(turn == null ? {} : { turn }) });
 }
 
 function deleteOrphan(fragmentId) {
@@ -500,6 +525,11 @@ function onInput(e) {
   if (count) count.textContent = `${e.target.value.length}/${panel.limits.text}`;
 }
 
+function onChange(e) {
+  if (!e.target.classList?.contains("state-editor-turn-select") || !editing) return;
+  editing.turn = e.target.value === "" ? null : Number(e.target.value);
+}
+
 // The cap decides what "full" means and what the list's count is shown against.
 subscribe("settings", (patch) => "state_entry_cap" in patch && isShown() && refreshState());
 
@@ -508,4 +538,5 @@ if (content) {
   content.addEventListener("click", onClick);
   content.addEventListener("keydown", onKeydown);
   content.addEventListener("input", onInput);
+  content.addEventListener("change", onChange);
 }
