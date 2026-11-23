@@ -32,7 +32,8 @@ def public_proxy() -> str | None:
 def _is_outbound(target: str) -> bool:
     """Whether *target* lies beyond this machine and its private network."""
     parts = urlsplit(target)
-    host = (parts.hostname or "").lower()
+    # A name may be written with the dot that ends it.
+    host = (parts.hostname or "").lower().rstrip(".")
     if parts.scheme.lower() not in _PROXIED_SCHEMES or not host:
         return False
     try:

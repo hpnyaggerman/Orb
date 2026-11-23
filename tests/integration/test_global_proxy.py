@@ -69,6 +69,8 @@ def built(monkeypatch):
         ("http://10.0.0.5", None),
         ("http://comfy:8188", None),
         ("http://nas.local:9300", None),
+        ("http://localhost.:5000", None),
+        ("https://api.example.com./v1", GLOBAL),
         ("claude-code://local", None),
         ("", None),
     ],
