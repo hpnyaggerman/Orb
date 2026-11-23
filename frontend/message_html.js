@@ -321,7 +321,31 @@ function scopeClassAttr(token) {
 
 // Attributes whose address the browser loads without being asked.
 const LOADED_ATTRS = new Set(["src", "poster", "href", "xlink:href"]);
-const URL_FUNCTION_RE = /url\(\s*(['"]?)([^'")]*)\1\s*\)/gi;
+// A character CSS spells by its code or behind a backslash, and the functions whose argument CSS fetches.
+const CSS_ESCAPE_RE = /\\(?:([0-9a-f]{1,6})\s?|([^\n\r\f]))/gi;
+const ADDRESS_FUNCTION_RE = /(?:url|src|image-set|image)\(/;
+const FRAGMENT_REFERENCE_RE = /url\((["']?)#[^"'()\\]*\1\)/g;
+const URL_FUNCTION_RE = /url\((["']?)([^"'()]*)\1\)/g;
+
+function cssCharacter(_escape, code, char) {
+  if (!code) return char;
+  const point = Number.parseInt(code, 16);
+  return String.fromCodePoint(point && point <= 0x10ffff ? point : 0xfffd);
+}
+
+/**
+ * Whether an attribute the browser reads as CSS, such as an SVG `fill` or `mask`, names an address other than a fragment
+ * of this message. The value is read as loosely as CSS lets it be written: escapes resolved, spacing and case ignored.
+ * Whatever then still opens a function that fetches counts as an outside address, well-formed or not.
+ */
+function namesOutsideAddress(value) {
+  if (!/[(\\]/.test(value)) return false;
+  const plain = value.replace(CSS_ESCAPE_RE, cssCharacter).replace(/\s+/g, "").toLowerCase();
+  if (!ADDRESS_FUNCTION_RE.test(plain.replace(FRAGMENT_REFERENCE_RE, ""))) return false;
+  // Asked for the note: an address that reads as one is refused through the message's own rule, which counts it.
+  for (const match of plain.matchAll(URL_FUNCTION_RE)) _css.loadable(match[2]);
+  return true;
+}
 
 function holdOutsideLoads(node, tag) {
   if (!node.attributes) return;
@@ -333,15 +357,8 @@ function holdOutsideLoads(node, tag) {
       const to = _css.loadable(attr.value);
       if (to === null) node.removeAttributeNode(attr);
       else attr.value = to;
-    } else if (name !== "style") {
-      // An SVG paint or filter reference such as `fill="url(...)"`: kept only when it points inside this message.
-      for (const match of attr.value.matchAll(URL_FUNCTION_RE)) {
-        const address = match[2].trim();
-        if (_css.loadable(address) !== address) {
-          node.removeAttributeNode(attr);
-          break;
-        }
-      }
+    } else if (name !== "style" && namesOutsideAddress(attr.value)) {
+      node.removeAttributeNode(attr);
     }
   }
 }

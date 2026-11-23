@@ -39,8 +39,8 @@ export function siteOf(url) {
 /**
  * What markup may load in place of *url*: the address itself while it stays inside the app (relative, the app's own
  * origin, or carried inline as data), this server's copy of an outside address when *allowOutside* is set, and null when
- * outside content is off or the address cannot be read. The address is resolved the way the browser resolves it, so
- * no spelling of an outside address reads as an inside one.
+ * outside content is off, the address is not a web address, or it cannot be read. The address is resolved the way the
+ * browser resolves it, so no spelling of an outside address reads as an inside one.
  */
 export function loadableUrl(url, allowOutside) {
   const base = pageBase();
@@ -50,7 +50,11 @@ export function loadableUrl(url, allowOutside) {
   } catch {
     return null;
   }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return url;
-  if (parsed.origin === new URL(base).origin) return url;
+  if (parsed.protocol === "data:" || parsed.protocol === "blob:") return url;
+  if (parsed.origin === new URL(base).origin) {
+    // This server's copy of an outside address is outside content too, whoever wrote its address into the markup.
+    return allowOutside || parsed.pathname.replace(/\/+$/, "") !== FETCHED_PATH ? url : null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
   return allowOutside ? fetchedUrl(parsed.href) : null;
 }

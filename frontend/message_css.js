@@ -601,6 +601,9 @@ const CSS_FN_ALLOW = new Set([
 /** Functions whose string argument is fetched as a URL rather than read as text. */
 const URL_STRING_FNS = new Set(["url", "src", "image-set", "image"]);
 
+/** Functions the browser replaces with a value this sheet cannot see: a custom property, a fallback, an attribute. */
+const SUBSTITUTED_FNS = new Set(["var", "env", "attr"]);
+
 /** Delimiters a value may contain. Everything else drops the declaration. */
 const VALUE_DELIMS = new Set(["/", "+", "-", "*", "%", ".", "!"]);
 
@@ -775,6 +778,8 @@ function valueIsAllowed(tokens, ctx) {
       case T.FUNC: {
         const name = unprefixed(tk.u);
         if (!CSS_FN_ALLOW.has(name)) return false;
+        // Where a string is fetched, what stands in for one could be an address: `image-set(var(--x, "...") 1x)`.
+        if (SUBSTITUTED_FNS.has(name) && URL_STRING_FNS.has(open[open.length - 1])) return false;
         open.push(name);
         break;
       }
