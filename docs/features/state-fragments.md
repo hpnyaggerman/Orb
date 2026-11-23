@@ -6,13 +6,15 @@ Each conversation branch keeps its own state.
 
 ## Starter fragments
 
-Enable these in **Interactive Fragments**. Both start disabled.
+Both start switched off in **Interactive Fragments**. Off means only that the
+Agent does not write a fragment: what it holds is still sent, and you can still
+change it in the Inspector's State tab.
 
-- **Notes** holds notes you write yourself. When enabled, its contents are sent
-  to **both Director and Writer on every turn**, so what you write can guide the
-  scene and the reply. Only you change these notes, in **Inspector → State**.
-- **Inventory** tracks items characters hold. The Agent updates the list after
-  each reply and sends it to both Director and Writer on later turns.
+- **Notes** holds notes you write yourself. Its contents are sent to **both
+  Director and Writer on every turn**, so what you write can guide the scene and
+  the reply. Only you change these notes, in **Inspector → State**.
+- **Inventory** tracks items characters hold. Switched on, the Agent updates the
+  list after each reply. What the list holds is sent to both Director and Writer.
 
 ## Settings
 
@@ -53,9 +55,9 @@ Open **Inspector → State** to see saved facts and who last changed them. You c
 Your edits belong to the latest message. Wait until reply generation finishes
 before editing.
 
-Disabled fragments keep their saved facts but show them read-only. Deleted
-fragments also leave their saved facts here; **Delete saved state** removes those
-facts from every branch of the conversation.
+A fragment that is switched off keeps its saved facts, and you can still change
+them here. Deleted fragments leave their saved facts here read-only; **Delete
+saved state** removes those facts from every branch of the conversation.
 
 ## When updates run
 
@@ -64,7 +66,8 @@ the **Direction** tool. **After the reply** adds an Agent call; **Individual
 fragment processing** updates each fragment separately.
 
 **Manual only** stops automatic updates but still sends saved facts according to
-**Inject**. Disabling a fragment stops both updating and sending its facts.
+**Inject**, and so does switching a fragment off. To stop sending a fragment's
+facts, set its **Inject** to **Off**, or hide entries one by one.
 A cooldown pauses updates while the saved facts are still sent.
 
 Skipped or failed updates leave saved facts unchanged. Empty text does not clear

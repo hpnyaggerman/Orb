@@ -200,7 +200,9 @@ async def load_pipeline_context(conversation_id: str, *, abort_token: AbortToken
         invalid_decisions=invalid_decisions,
         judge_config=await resolve_judge_config(settings),
         fragment_models=await _fragment_models(settings, interactive_fragments, abort_token),
-        state_contract=StateContract.capture(settings, split_interactive_fragments(interactive_fragments)[2]),
+        # From every defined state fragment: one that is switched off is still sent, and the contract knows not to have it
+        # written.
+        state_contract=StateContract.capture(settings, split_interactive_fragments(defined_fragments)[2]),
         defined_fragments=defined_fragments,
     )
 

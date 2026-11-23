@@ -268,7 +268,7 @@ async def test_empty_draft_persists_no_change(client, db, llm_mock):
     assert await _active_state(cid) == {}
 
 
-async def test_disabled_fragment_is_neither_updated_nor_injected(client, db, llm_mock):
+async def test_switched_off_fragment_is_not_updated_but_still_sent_and_editable(client, db, llm_mock):
     cid = await _conversation("conv-state-disabled")
     await _fragment(client, "threads", mode="entries", update="after_reply", inject="writer")
     await _settings(client)
@@ -280,12 +280,25 @@ async def test_disabled_fragment_is_neither_updated_nor_injected(client, db, llm
     llm_mock.enqueue_writer("Two.")
     events = await _drain(handle_turn(cid, "two"))
 
+    # The switch decides only whether the Agent writes: no second update call, and the saved state is still sent.
     assert [p for p, _ in llm_mock.calls].count("state") == 1
-    assert "Threads" not in _injection(events)
+    assert _THREAD in _injection(events)
     panel = await client.get_json(f"/api/conversations/{cid}/state")
     threads = next(f for f in panel["fragments"] if f["fragment_id"] == "threads")
-    # Disabling stops updates but keeps the saved state, shown read-only.
-    assert threads["read_only"] and [e["text"] for e in threads["entries"]] == [_THREAD]
+    assert not threads["enabled"]
+    assert not threads["read_only"]
+    assert [e["text"] for e in threads["entries"]] == [_THREAD]
+
+    # It can still be changed by hand, and Inject still decides who is sent it.
+    await client.post_checked(
+        f"/api/conversations/{cid}/state", json={"fragment_id": "threads", "op": "add", "text": "Added by hand."}
+    )
+    llm_mock.enqueue_writer("Three.")
+    assert "Added by hand." in _injection(await _drain(handle_turn(cid, "three")))
+    await client.put("/api/interactive-fragments/threads", json={"state_inject": "off"})
+    llm_mock.enqueue_writer("Four.")
+    assert _THREAD not in _injection(await _drain(handle_turn(cid, "four")))
+    assert [p for p, _ in llm_mock.calls].count("state") == 1
 
 
 async def test_injection_targets_are_per_fragment(client, db, llm_mock):

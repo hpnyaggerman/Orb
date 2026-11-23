@@ -698,7 +698,7 @@ async function toggleInteractiveFragmentEnabled(id, newEnabled) {
     const frag = S.interactiveFragments.find((f) => f.id === id);
     if (frag) frag.enabled = newEnabled;
     renderInteractiveFragments();
-    // A disabled state fragment turns read-only in the Inspector's State tab.
+    // The Inspector's State tab marks a state fragment the Agent no longer updates.
     if (frag?.field_type === "state") refreshState();
     toast(newEnabled ? "Interactive fragment enabled" : "Interactive fragment disabled");
   } catch (e) {

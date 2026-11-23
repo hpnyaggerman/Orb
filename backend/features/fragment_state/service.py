@@ -95,7 +95,7 @@ async def state_panel(cid: str) -> dict[str, Any]:
                 "origin": item.origin,
                 "enabled": fragment.enabled,
                 "configured": True,
-                "read_only": not fragment.enabled,
+                "read_only": False,
                 "full": fragment.mode == "entries" and cap is not None and len(entries) >= cap,
                 "several_values": fragment.mode == "value" and len(entries) > 1,
                 "entries": [_entry_projection(entry, turns) for entry in entries],
@@ -166,8 +166,6 @@ async def apply_manual_op(cid: str, op: StateOp) -> list[dict[str, Any]]:
     fragment = configured.get(op.fragment_id)
     if fragment is None:
         raise StateWriteError("That fragment no longer exists; its saved state is read-only.", status=409)
-    if not fragment.enabled:
-        raise StateWriteError("That fragment is disabled; its saved state is read-only.", status=409)
     if op.op in ("set", "add", "revise") and not op.text.strip():
         raise StateWriteError("The text is empty.")
 

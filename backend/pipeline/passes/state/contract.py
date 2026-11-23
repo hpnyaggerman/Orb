@@ -20,34 +20,43 @@ class StateContract:
 
     fragments: tuple[StateFragment, ...] = ()
     updates_on: bool = False
+    # The fragments whose switch is off. The switch decides only whether the Agent writes a fragment: these are still sent
+    # as their Inject setting says, and can still be changed by hand.
+    switched_off: frozenset[str] = frozenset()
 
     @classmethod
     def capture(cls, settings: Settings, state_rows: Sequence[Mapping[str, Any]]) -> StateContract:
+        fragments = state_fragments_of(state_rows)
         return cls(
-            fragments=tuple(fragment for fragment in state_fragments_of(state_rows) if fragment.enabled),
+            fragments=fragments,
             updates_on=agent_enabled(settings),
+            switched_off=frozenset(fragment.id for fragment in fragments if not fragment.enabled),
         )
 
     @classmethod
     def defined(cls, settings: Settings, state_rows: Sequence[Mapping[str, Any]]) -> StateContract:
-        """Every defined state fragment, enabled or not: what the shared tool schemas offer.
+        """Every defined state fragment, switched on or not: what the shared tool schemas offer.
 
         The tools blob precedes the conversation in the cached prefix, so it is built from this contract and an enable toggle
-        never rewrites it; the turn's routing and validation read the enabled :meth:`capture` instead.
+        never rewrites it; the turn's routing and validation read :meth:`capture` instead, which knows the switches.
         """
         return cls(fragments=tuple(state_fragments_of(state_rows)), updates_on=agent_enabled(settings))
+
+    def _writes(self, fragment: StateFragment) -> bool:
+        """Whether the Agent may write *fragment*: its switch is on."""
+        return fragment.id not in self.switched_off
 
     def director_values(self) -> tuple[StateFragment, ...]:
         """One-value fragments updated by the Director's ``direct_scene`` call."""
         if not self.updates_on:
             return ()
-        return tuple(fragment for fragment in self.fragments if fragment.rides_direct_scene)
+        return tuple(fragment for fragment in self.fragments if fragment.rides_direct_scene and self._writes(fragment))
 
     def tool_fragments(self) -> tuple[StateFragment, ...]:
         """Every fragment the ``update_state`` tool carries, before or after the Writer."""
         if not self.updates_on:
             return ()
-        return tuple(fragment for fragment in self.fragments if fragment.uses_state_tool)
+        return tuple(fragment for fragment in self.fragments if fragment.uses_state_tool and self._writes(fragment))
 
     def before_writer_tool(self) -> tuple[StateFragment, ...]:
         return tuple(fragment for fragment in self.tool_fragments() if fragment.update == "before_writer")

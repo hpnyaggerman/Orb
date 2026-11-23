@@ -53,14 +53,15 @@ function isShown() {
   return S.inspectorTab === "state" && Boolean($("inspector")?.classList.contains("open"));
 }
 
-function hasEnabledStateFragment() {
-  return interactiveFragmentsView().some((f) => f.field_type === "state" && f.enabled !== 0 && f.enabled !== false);
+// Switched on or not: the switch only stops the Agent from writing a fragment, and its state is still kept by hand.
+function hasStateFragment() {
+  return interactiveFragmentsView().some((f) => f.field_type === "state");
 }
 
 /** Offer the Inspector's State tab while there is state to show or a fragment to fill it. */
 export function updateStateTab() {
   const hasState = panelConvId === S.activeConvId && Boolean(panel?.has_state);
-  const on = Boolean(S.activeConvId) && (hasEnabledStateFragment() || hasState);
+  const on = Boolean(S.activeConvId) && (hasStateFragment() || hasState);
   $("inspector-tab-row")?.classList.toggle("hidden", !on);
   if (!on && S.inspectorTab === "state") {
     document.dispatchEvent(new CustomEvent("inspector-tab-request", { detail: "main" }));
@@ -176,7 +177,12 @@ function badge(label, tip, cls = "") {
 function badgesHtml(f) {
   let html = "";
   if (!f.configured) html += badge("Deleted", "The fragment was deleted; its saved state is read-only.");
-  else if (!f.enabled) html += badge("Disabled", "The fragment is disabled: not updated, not injected.");
+  else if (!f.enabled) {
+    html += badge(
+      "Agent off",
+      "Switched off: the Agent does not update it. Its saved state is still sent as Inject says, and you can change it here.",
+    );
+  }
   if (f.origin === "card") html += badge("Card", "Embedded in the character card.");
   if (f.full) html += badge("Full", "The list holds the most entries it can. Retire one before adding.", " danger");
   return html;
