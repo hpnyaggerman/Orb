@@ -44,6 +44,9 @@ class _FakeClient:
     async def aclose(self):
         return None
 
+    def stream(self, method, url):
+        raise httpx.ConnectError("nothing is sent")
+
 
 @pytest.fixture
 def built(monkeypatch):
@@ -118,6 +121,22 @@ def test_model_endpoints_judge_endpoints_and_image_connections_keep_a_filled_pro
     set_global_proxy("")
     assert LLMClient("https://api.example.com/v1", "key").proxy is None
     assert LLMClient("https://api.example.com/v1", "key", proxy=OWN).proxy == OWN
+
+
+async def test_a_hosted_image_result_asks_for_the_proxy_by_its_own_address(built):
+    from backend.workflows.image_gen.engine.openai_image_client import CloudImageError, OpenAIImageClient
+
+    async def fetched(api: str, result: str, own: str | None = None) -> str | None:
+        with pytest.raises(CloudImageError):
+            await OpenAIImageClient(api, "key", proxy=own)._fetch(result, timeout=5)
+        return built[-1]["proxy"]
+
+    set_global_proxy(GLOBAL)
+    # A gateway on this machine hands back the provider's own address for the picture, and that address lies outside.
+    assert await fetched("http://127.0.0.1:4000/v1", "https://cdn.example.com/out.png") == GLOBAL
+    assert await fetched("https://images.example.com/v1", "https://cdn.example.com/out.png") == GLOBAL
+    assert await fetched("http://127.0.0.1:4000/v1", "https://cdn.example.com/out.png", OWN) == OWN
+    assert await fetched("https://images.example.com/v1", "https://192.168.1.9/out.png") is None
 
 
 def test_comfyui_and_the_assistants_web_tools_ask_for_their_own_address(built):

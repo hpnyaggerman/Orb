@@ -141,6 +141,7 @@ class OpenAIImageClient:
         self.label = label
         self.timeout = timeout
         self.transport = transport
+        self.own_proxy = proxy
         # The connection's own proxy when it is filled, else the global one. None connects directly; httpx rejects "".
         self.proxy = outbound_proxy(self.base_url, proxy)
 
@@ -271,15 +272,16 @@ class OpenAIImageClient:
 
         `b64_json` is preferred wherever supported -- one fewer hop, and nothing fetches an attacker-influenceable URL. When
         this path is taken: https only, the cap is enforced while streaming rather than by trusting `content-length`, which the
-        server is free to lie about, and the download rides the connection's proxy like the API call did, so the provider's CDN
-        never sees the bare network.
+        server is free to lie about, and the download takes the proxy for its own address, which is rarely the API's: a gateway
+        on this machine hands back the provider's CDN, and that never sees the bare network either.
         """
         if not url.lower().startswith("https://"):
             raise self._bad("returned an image over an insecure URL", "insecure_url")
         chunks: list[bytes] = []
         total = 0
         try:
-            async with httpx.AsyncClient(timeout=timeout, transport=self.transport, proxy=self.proxy) as client:
+            proxy = outbound_proxy(url, self.own_proxy)
+            async with httpx.AsyncClient(timeout=timeout, transport=self.transport, proxy=proxy) as client:
                 async with client.stream("GET", url) as response:
                     response.raise_for_status()
                     async for chunk in response.aiter_bytes():
