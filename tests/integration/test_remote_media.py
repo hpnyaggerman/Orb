@@ -206,26 +206,52 @@ async def test_the_route_says_why_an_address_is_not_served(client, outside):
     assert (await client.get("/api/remote-media")).status_code == 422
 
 
-async def test_the_page_names_what_it_may_load_and_reports_the_rest(client, caplog):
+async def test_the_page_refuses_outside_loads_and_reports_what_its_whole_policy_would(client, caplog):
     from backend.api.routes import misc
 
     misc._reported.clear()
     page = await client.get("/")
-    policy = page.headers["content-security-policy-report-only"]
-    assert "default-src 'self'" in policy
-    assert "report-uri /api/csp-report" in policy
-    assert "content-security-policy" not in page.headers, "nothing is refused yet"
+    refused = {part.split()[0]: part.split()[1:] for part in page.headers["content-security-policy"].split("; ")}
+    # What the page loads comes from this server or is carried inline, kind by kind.
+    assert refused["img-src"] == ["'self'", "data:", "blob:"]
+    assert refused["media-src"] == ["'self'", "data:", "blob:"]
+    assert refused["font-src"] == ["'self'", "data:"]
+    assert refused["style-src"] == ["'self'", "'unsafe-inline'"]
+    assert refused["connect-src"] == ["'self'", "data:", "blob:"]
+    assert refused["frame-src"] == ["'self'"]
+    assert refused["object-src"] == ["'none'"]
+    assert refused["report-uri"] == ["/api/csp-report"]
+    # Scripts are left alone: the page still carries inline handlers, which a rule for scripts, or a default, would stop.
+    assert not {"default-src", "script-src", "script-src-elem", "script-src-attr", "worker-src"} & set(refused)
+    whole = page.headers["content-security-policy-report-only"]
+    assert "default-src 'self'" in whole and "report-uri /api/csp-report" in whole
+    assert all(f"{kind} {' '.join(sources)}" in whole for kind, sources in refused.items()), (
+        "the whole policy has the loads too"
+    )
     assert page.headers["x-dns-prefetch-control"] == "off"
 
-    report = {"csp-report": {"blocked-uri": "https://pics.example/x.png", "effective-directive": "img-src"}}
+    async def reported(kind: str, address: str, **said) -> None:
+        body = {"csp-report": {"blocked-uri": address, "effective-directive": kind, **said}}
+        assert (await client.post("/api/csp-report", json=body)).status_code == 204
+
+    picture = "https://pics.example/x.png"
     with caplog.at_level(logging.WARNING, logger="backend.api.routes.misc"):
         for _ in range(2):
-            assert (await client.post("/api/csp-report", json=report)).status_code == 204
+            # A load the page was kept from is reported by both policies; the one that stopped it is the one logged.
+            await reported("img-src", picture, disposition="report")
+            await reported("img-src", picture, disposition="enforce")
+        await reported("style-src-elem", "https://css.example/a.css", disposition="enforce")
+        await reported("script-src-attr", "inline", disposition="report")
+        # A browser that does not say which policy it was: the one that only reports is the one with a default.
+        await reported("font-src", "https://old.example/f.woff2", **{"original-policy": "img-src 'self'; font-src 'self'"})
+        await reported("font-src", "https://old.example/g.woff2", **{"original-policy": "default-src 'self'; font-src 'self'"})
         assert (await client.post("/api/csp-report", content=b"not json")).status_code == 204
     logged = [record.getMessage() for record in caplog.records if "content policy" in record.getMessage()]
-    assert len(logged) == 1, "one line per address, however often the page repaints"
-    assert "https://pics.example/x.png" in logged[0]
-    assert "img-src" in logged[0]
+    assert len(logged) == 4, "one line per address, however often the page repaints"
+    assert picture in logged[0] and "img-src" in logged[0] and "kept from loading" in logged[0]
+    assert "https://css.example/a.css" in logged[1] and "kept from loading" in logged[1]
+    assert "inline" in logged[2] and "would refuse" in logged[2]
+    assert "https://old.example/f.woff2" in logged[3] and "kept from loading" in logged[3]
 
 
 async def test_outside_content_in_messages_is_a_switch_that_is_off_until_set(client):

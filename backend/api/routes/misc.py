@@ -17,18 +17,23 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 # What the page may load: this server, and what the page carries inline. A picture, a clip or a font from another site
-# reaches it as this server's copy, so an address outside this list is one that slipped through. Sent as report-only: the
-# browser loads everything as before and reports what the policy would refuse, which the route below logs.
-_PAGE_POLICY = (
-    "default-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; "
-    "style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; "
-    "report-uri /api/csp-report"
+# reaches it as this server's copy, so an address outside this list is one that slipped through, and the browser refuses it.
+_LOADS = (
+    "img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+    "connect-src 'self' data: blob:; frame-src 'self'; object-src 'none'"
 )
+_REPORT_TO = "report-uri /api/csp-report"
+# Scripts are in the whole policy only, which is sent as report-only: the page still carries inline handlers, and a rule
+# for scripts, or a default that reaches them, would stop those. What the whole policy would refuse beyond the loads is
+# reported and logged, not stopped.
+_WHOLE_POLICY = f"default-src 'self'; {_LOADS}; worker-src 'self' blob:; base-uri 'self'; form-action 'self'; {_REPORT_TO}"
 _PAGE_HEADERS = {
-    "Content-Security-Policy-Report-Only": _PAGE_POLICY,
+    "Content-Security-Policy": f"{_LOADS}; {_REPORT_TO}",
+    "Content-Security-Policy-Report-Only": _WHOLE_POLICY,
     # A link in a message is an address somebody else wrote: its name is not resolved before the user follows it.
     "X-DNS-Prefetch-Control": "off",
 }
+_REFUSED_KINDS = frozenset(directive.split()[0] for directive in _LOADS.split("; "))
 _MAX_REPORT_BYTES = 16384
 # Each address is logged once per process, so a page that repaints cannot flood the log.
 _reported: set[str] = set()
@@ -46,9 +51,18 @@ async def serve_frontend():
     return FileResponse(os.path.join(FRONTEND_DIR, "index.html"), headers=_PAGE_HEADERS)
 
 
+def _was_refused(report: dict) -> bool:
+    """Whether the browser stopped the load, as against only reporting it."""
+    said = report.get("disposition")
+    if said in ("enforce", "report"):
+        return said == "enforce"
+    # A browser that does not say: the policy that only reports is the one with a default.
+    return "default-src" not in str(report.get("original-policy") or "")
+
+
 @router.post("/api/csp-report")
 async def api_csp_report(request: Request) -> Response:
-    """Log an address the page loaded that its content policy would refuse."""
+    """Log an address the page was kept from loading, or one its whole policy would refuse."""
     length = request.headers.get("content-length", "")
     if length.isdigit() and int(length) <= _MAX_REPORT_BYTES:
         try:
@@ -57,10 +71,16 @@ async def api_csp_report(request: Request) -> Response:
             report = {}
         blocked = str(report.get("blocked-uri") or "")[:200]
         directive = str(report.get("effective-directive") or report.get("violated-directive") or "")[:60]
+        refused = _was_refused(report)
+        # A load the page was kept from breaks both policies; the one that stopped it is the one to log.
+        twice = not refused and directive.removesuffix("-elem").removesuffix("-attr") in _REFUSED_KINDS
         key = f"{directive} {blocked}"
-        if blocked and key not in _reported and len(_reported) < 256:
+        if blocked and not twice and key not in _reported and len(_reported) < 256:
             _reported.add(key)
-            logger.warning(
-                "The page loaded %s, which its content policy would refuse (%s)", scrub_log(blocked), scrub_log(directive)
+            words = (
+                "The page was kept from loading %s by its content policy (%s)"
+                if refused
+                else "The page loaded %s, which its content policy would refuse (%s)"
             )
+            logger.warning(words, scrub_log(blocked), scrub_log(directive))
     return Response(status_code=204)
