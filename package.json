@@ -4,7 +4,8 @@
   "type": "module",
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
-    "@evilmartians/lefthook": "2.1.17"
+    "@evilmartians/lefthook": "2.1.17",
+    "jsdom": "29.1.1"
   },
   "scripts": {
     "prepare": "lefthook install",
