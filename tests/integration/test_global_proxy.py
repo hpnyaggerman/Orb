@@ -480,6 +480,8 @@ def test_every_outbound_client_names_its_proxy():
             problems.append(f"{relative} imports {module}")
         if "socket" in imported and relative not in SOCKET_USERS:
             problems.append(f"{relative} imports socket")
+        if any(name.startswith("httpx.") for name in imported):
+            problems.append(f"{relative} imports names from httpx; import the module, so that a client it builds is seen here")
         for library in sorted({module.split(".")[0] for module in imported} - CHECKED_LIBRARIES - _OWN_AND_STANDARD):
             problems.append(f"{relative} imports {library}, which has not been checked for connections of its own")
         for node in ast.walk(tree):
@@ -493,6 +495,8 @@ def test_every_outbound_client_names_its_proxy():
                         problems.append(f"{where} httpx.{called} without proxy=")
                 elif called in ("get", "post", "put", "patch", "delete", "head", "options", "request", "stream"):
                     problems.append(f"{where} httpx.{called} builds a client of its own")
+                elif called in ("AsyncHTTPTransport", "HTTPTransport"):
+                    problems.append(f"{where} httpx.{called} is a route of its own; give the client proxy= instead")
             if isinstance(owner, ast.Name) and owner.id == "edge_tts" and called in _EDGE_CALLS:
                 if not {"proxy", "connector"} <= {keyword.arg for keyword in node.keywords}:
                     problems.append(f"{where} edge_tts.{called} without proxy= and connector=")
