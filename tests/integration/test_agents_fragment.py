@@ -131,6 +131,40 @@ async def test_each_task_runs_on_its_own_and_every_report_joins_the_guidance(cli
     assert [step["step"] for step in _one(events, "step_start")][:2] == ["agents", "director"]
 
 
+async def test_the_teams_calls_carry_what_the_directors_calls_carry(client, llm_mock):
+    world = await dbmod.create_world({"name": "World", "is_global": True})
+    await dbmod.create_lorebook_entry(
+        world["id"], {"name": "Ledger", "content": "The ledger lists every debt.", "keywords": ["ledger"]}
+    )
+    notes = {"field_type": "state", "state_mode": "entries", "state_update": "manual", "state_inject": "both"}
+    brief = {**_THREADS, "description": "Have each thing {{char}} knows about traced."}
+    cid = await _chat(
+        client,
+        per_fragment=1,
+        fragments=[{"id": "facts", "label": "Facts", "injection_label": "Facts", "description": "Kept facts.", **notes}, brief],
+    )
+    await client.post_checked(
+        f"/api/conversations/{cid}/state", json={"fragment_id": "facts", "op": "add", "text": "Mara is left-handed."}
+    )
+    llm_mock.enqueue_reasoning("director", "Two threads at most.")
+    llm_mock.enqueue_director(_deploy(_LEDGER))
+    llm_mock.enqueue_director(_report(_LEDGER_REPORT))
+    llm_mock.enqueue_director(_direct())
+    llm_mock.enqueue_writer("She counts the coins.")
+    events = await _turn(cid)
+    orchestrator, agent, moods = [call for call in llm_mock.captured if call["pass"] == "director"]
+    # Lore and saved state open the team's requests as they open the Director's own.
+    head = _text(moods).split("[OOC:")[0]
+    assert "The ledger lists every debt." in head and "Mara is left-handed." in head
+    assert _text(orchestrator).startswith(head) and _text(agent).startswith(head)
+    # The Description names whoever is directed, and an agent is not shown it.
+    assert "Have each thing Bot knows about traced." in _text(orchestrator)
+    assert "knows about traced" not in _text(agent)
+    # What the team's calls think joins the Director's reasoning.
+    thoughts = "".join(event["delta"] for event in _one(events, "reasoning") if event["pass"] == "director")
+    assert "Two threads at most." in thoughts
+
+
 async def test_without_individual_processing_the_team_reports_before_the_combined_call(client, llm_mock):
     cid = await _chat(client, per_fragment=0, fragments=[_PACING, _THREADS])
     llm_mock.enqueue_director(_deploy(_LEDGER))
@@ -152,7 +186,7 @@ async def test_without_individual_processing_the_team_reports_before_the_combine
 
 
 async def test_an_orchestrator_that_deploys_nobody_adds_nothing(client, llm_mock):
-    cid = await _chat(client, per_fragment=1, fragments=[_THREADS])
+    cid = await _chat(client, per_fragment=1, fragments=[{**_THREADS, "cooldown_turns": 2}])
     llm_mock.enqueue_director(_deploy())
     llm_mock.enqueue_director(_direct())
     llm_mock.enqueue_writer("She counts the coins.")
