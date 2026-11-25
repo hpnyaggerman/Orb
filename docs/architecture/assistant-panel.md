@@ -398,8 +398,8 @@ together, each shortened only as far as the list must be to fit, and with
 `list_fragments` lists mood fragments by label, then interactive fragments
 stage by stage (judge, director, state, editor), each with its `position`, the
 order it runs in within its stage. Field types go by the editor's names:
-`single` and `list` are stored as `string` and `array`, and a `yes_no` decision
-is stored as `noul`. A listing or a create says when a switch keeps fragments
+`single` and `list` are stored as `string` and `array`, `agents` under its own
+name, and a `yes_no` decision is stored as `noul`. A listing or a create says when a switch keeps fragments
 from taking effect: the Director for moods and scene fields, the Agent for
 state, feedback and post-processing, a Judge endpoint for decisions.
 `read_fragment` reads one fragment with its texts fitted to one result, and a

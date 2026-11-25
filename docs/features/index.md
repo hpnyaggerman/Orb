@@ -29,6 +29,7 @@ out requests across the whole app.
 | [Lorebooks](lorebooks.md) | Add World entries to the prompt when they are relevant. |
 | [Agentic Lorebook](agentic-lorebook.md) | Let the Director choose relevant lorebook entries. |
 | [Dynamic Worlds](dynamic-worlds.md) | Review lore entries proposed from what happens in a conversation. |
+| [Agents Fragments](agents-fragments.md) | Have a fragment deploy agents on tasks it sets, and send their reports to the Writer. |
 | [Feedback Fragments](feedback-fragments.md) | Receive out-of-character notes after a reply. |
 | [State Fragments](state-fragments.md) | Keep a value or a list of story facts up to date on the active conversation branch. |
 | [Decision Fragments](decision-fragments.md) | Have a classifier settle a story question before the Director plans. |

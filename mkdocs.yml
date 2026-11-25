@@ -95,6 +95,7 @@ nav:
       - Group Chats: features/group-chats.md
       - Direction:
           - Scene Direction: features/director.md
+          - Agents Fragments: features/agents-fragments.md
           - Decision Fragments: features/decision-fragments.md
           - Lorebooks: features/lorebooks.md
           - Agentic Lorebook: features/agentic-lorebook.md

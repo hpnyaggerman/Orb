@@ -120,7 +120,16 @@ _DECISION = {
 _LIST = {"state_mode": "entries", "state_update": "after_reply", "state_inject": "both"}
 # One sentinel per fragment type. A type added upstream has to be placed here deliberately, which is the moment to ask whether
 # a tool is keyed by its ids.
-_KINDS: dict[str, dict] = {"string": {}, "array": {}, "state": _LIST, "feedback": {}, "post_processing": {}, "decision": _DECISION}
+_KINDS: dict[str, dict] = {
+    "string": {},
+    "array": {},
+    # Its tools are fixed: the fragment's id names no parameter.
+    "agents": {},
+    "state": _LIST,
+    "feedback": {},
+    "post_processing": {},
+    "decision": _DECISION,
+}
 
 
 async def test_exactly_three_tools_are_keyed_by_fragment_ids(client, db):

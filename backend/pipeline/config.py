@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
-from ..core import STATE_FIELD_TYPE, ChatMessage, Macros
+from ..core import AGENTS_FIELD_TYPE, STATE_FIELD_TYPE, ChatMessage, Macros
 from ..core.settings import Settings
 from ..database.models import PhraseGroup
 from ..inference import CachedBase, LLMClient, lane_template_thinking
@@ -173,6 +173,9 @@ def build_writer_tools_blob(
     if settings.get("director_individual_fragments", 0):
         direct_scene = _without_required(direct_scene)
     overrides: dict = {"direct_scene": _names_only(direct_scene, {wire_field(row["id"]) for row in scene_rows})}
+    if agent_on and any(row.get("field_type") == AGENTS_FIELD_TYPE for row in defined_fragments):
+        enabled_tools["deploy_agents"] = True
+        enabled_tools["report_findings"] = True
     if agentic_lorebook:
         enabled_tools["select_lorebook"] = True
     if dynamic_world:

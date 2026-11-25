@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from ...core import (
+    AGENTS_FIELD_TYPE,
     DECISION_COLUMNS,
     DECISION_FIELD_TYPE,
     DEFAULT_DECISION_INJECT,
@@ -85,7 +86,7 @@ def _checked_gate_write(payload: dict, existing: Mapping[str, Any] | None) -> di
     return payload
 
 
-_PROFILE_TYPES = ("string", "array", STATE_FIELD_TYPE)
+_PROFILE_TYPES = ("string", "array", AGENTS_FIELD_TYPE, STATE_FIELD_TYPE)
 
 
 def _checked_profile_write(payload: dict, existing: Mapping[str, Any] | None) -> dict:

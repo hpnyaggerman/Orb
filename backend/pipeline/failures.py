@@ -213,6 +213,7 @@ def describe_failure(exc: BaseException) -> FailureData:
 # (frontend/generation_status.js).
 _STEP_HEADLINES = {
     "director": "The Director didn't finish.",
+    "agents": 'The agents for "{label}" didn\'t finish.',
     "lorebook": "The lorebook selection didn't finish.",
     "state": "The state update didn't finish.",
     "output_auditor": "The draft audit didn't finish.",

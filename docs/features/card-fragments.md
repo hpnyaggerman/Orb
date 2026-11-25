@@ -57,8 +57,8 @@ stopping the import.
 | Unknown `field_type` | Uses `string` |
 | Missing or unknown state setting | Uses the default: `value`, `after_reply`, `both` |
 
-Valid interactive field types are `string`, `array`, `state`, `feedback`,
-`post_processing`, and `decision`. A `state` fragment takes three more keys, the
+Valid interactive field types are `string`, `array`, `agents`, `state`,
+`feedback`, `post_processing`, and `decision`. A `state` fragment takes three more keys, the
 [state settings](state-fragments.md#settings):
 
 | Key | Values |

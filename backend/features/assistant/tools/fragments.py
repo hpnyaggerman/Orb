@@ -47,6 +47,7 @@ from .toggles import switch_summary
 FIELD_TYPE_NAMES = {
     "string": "single",
     "array": "list",
+    "agents": "agents",
     "feedback": "feedback",
     "state": "state",
     "post_processing": "post_processing",
@@ -103,7 +104,8 @@ _SWITCH = "on or off; unchanged leaves it as it is."
 _Outcome = Annotated[str, StringConstraints(max_length=TEXT_CAPS["outcome_meaning"])]
 _OptionName = Annotated[str, StringConstraints(min_length=1, max_length=_OPTION_CHARS)]
 _TYPE_HELP = (
-    "single: one value the Director writes each turn. list: several values. feedback: a note to the user after the reply. "
+    "single: one value the Director writes each turn. list: several values. agents: an orchestrator that deploys agents each "
+    "turn, one per task it sets, their reports sent to the Writer. feedback: a note to the user after the reply. "
     "state: facts kept across turns. post_processing: an edit the Editor makes to each reply."
 )
 _RESOLUTION_HELP = (
@@ -309,15 +311,19 @@ class _MoodCreate(ToolArguments):
 
 class _InteractiveCreate(ToolArguments):
     label: str = _text(_LABEL_CHARS, "Its name.", required=True)
-    field_type: Literal["single", "list", "feedback", "state", "post_processing"]
+    field_type: Literal["single", "list", "agents", "feedback", "state", "post_processing"]
     description: str = _text(
         _ARG_TEXT_CHARS,
-        "What to write, note or record, or the edit to make; examples help.",
+        "What to write, note or record, the edit to make, or the brief an agents orchestrator sets its tasks from; "
+        "examples help.",
         required=True,
     )
     injection_label: str = _text(_LABEL_CHARS, "The heading it is sent under, such as Pacing:; empty uses the label.")
     required: bool = Field(
-        default=False, description="A value every turn: single, list, feedback, or a state value updated before_writer."
+        default=False,
+        description=(
+            "A value every turn: single, list, agents (at least one agent), feedback, or a state value updated before_writer."
+        ),
     )
     state_mode: Literal["", "value", "entries"] = Field(default="", description="state: one value, or a list. Empty: value.")
     state_update: Literal["", "after_reply", "before_writer", "manual"] = Field(
@@ -385,7 +391,7 @@ class _InteractiveSet(ToolArguments):
     enabled: Switch = Field(default="unchanged", description=f"Whether it runs: {_SWITCH}")
     required: Switch = Field(default="unchanged", description=f"Whether the Director must give a value every turn: {_SWITCH}")
     cooldown_turns: int = _cooldown(unchanged=True)
-    field_type: Literal["unchanged", "single", "list", "feedback", "state", "post_processing"] = Field(
+    field_type: Literal["unchanged", "single", "list", "agents", "feedback", "state", "post_processing"] = Field(
         default="unchanged", description="A new type, as create_interactive_fragment names them; a decision keeps its type."
     )
     state_mode: Literal["unchanged", "value", "entries"] = Field(default="unchanged", description="state only.")
@@ -516,8 +522,8 @@ def build_fragment_tools(host: AssistantHost) -> list[AssistantTool]:
             raise ToolFailure("state_mode, state_update and state_inject are for a state fragment only. Nothing was created.")
         if args.required and not required_applies(field_type, args.state_mode or None, args.state_update or None):
             raise ToolFailure(
-                "required applies only to single, list and feedback fragments, and to a state value updated before_writer. "
-                "Nothing was created."
+                "required applies only to single, list, agents and feedback fragments, and to a state value updated "
+                "before_writer. Nothing was created."
             )
         gate = args.gate_question.strip()
         if (gate or args.gate_replies) and field_type != "post_processing":
@@ -650,8 +656,8 @@ def build_fragment_tools(host: AssistantHost) -> list[AssistantTool]:
         applies = required_applies(field_type, mode, update)
         if args.required == "on" and not applies:
             raise ToolFailure(
-                "required applies only to single, list and feedback fragments, and to a state value updated before_writer. "
-                "Nothing was changed."
+                "required applies only to single, list, agents and feedback fragments, and to a state value updated "
+                "before_writer. Nothing was changed."
             )
         wanted.update(_flag("required", args.required))
         if not applies and row["required"]:

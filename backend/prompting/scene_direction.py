@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping, MutableMapping, Sequence
 from typing import Any
 
-from ..core import resolve_stored_random
+from ..core import AGENTS_FIELD_TYPE, resolve_stored_random
 
 
 def resolve_mood_fragment_randoms(
@@ -79,7 +79,10 @@ def build_style_injection(
         if not value:
             continue
         label = fragment["injection_label"]
-        if fragment["field_type"] == "array" and isinstance(value, list):
+        if fragment["field_type"] == AGENTS_FIELD_TYPE and isinstance(value, list):
+            # A report may run over several lines; the lines after its first stay under its own bullet.
+            parts.append(label + ":\n" + "\n".join("- " + str(item).replace("\n", "\n  ") for item in value))
+        elif fragment["field_type"] == "array" and isinstance(value, list):
             parts.append(label + ":\n" + "\n".join(f"- {item}" for item in value))
         else:
             parts.append(f"{label}: {value}")

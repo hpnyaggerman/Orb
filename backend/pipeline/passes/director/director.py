@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from ....core import (
+    AGENTS_FIELD_TYPE,
     ChatMessage,
     StateOp,
     StateRejection,
@@ -33,6 +34,7 @@ from ...timing import latency_event, timed_events
 from ...tools import DIRECTOR_LOOP_TOOL_NAMES
 from ..state import StateContract, StateStepResult, offered_state_ids, state_step
 from . import cooldown
+from .agents import AgentsResult, agents_step, decided_value
 from .lorebook_select import LorebookSelectResult, lorebook_select_step
 from .prompts import build_director_scene_step_prompt, build_director_tool_prompt
 
@@ -256,9 +258,11 @@ async def director_pass(
     # The tools blob is resolved once into the shared base; the director reads it
     # rather than rebuilding it, so it cannot drift from the writer/editor blobs.
     tool_schemas = list(base.tools)
+    # An agents fragment is no field of direct_scene: its own calls produce its value.
+    scene_rows = [fragment for fragment in interactive_fragments if fragment.get("field_type") != AGENTS_FIELD_TYPE]
     # The names this pass reads back, by stored id: the schema and the requests cite their wire forms, and the reader renames
     # whatever spelling comes back to these.
-    field_names = [*(fragment["id"] for fragment in interactive_fragments), "moods", _SPEAKING_PLAN_FIELD]
+    field_names = [*(fragment["id"] for fragment in scene_rows), "moods", _SPEAKING_PLAN_FIELD]
 
     logger.info(
         "Director pass: tools included=%s",
@@ -275,6 +279,37 @@ async def director_pass(
     # instruction. Nothing about probabilities or dice is in the block (see passes/judge/guidance.py) -- a rolled outcome reaches
     # the model as the story constraint its author wrote.
     decisions_prefix = ("___\n\n" + decision_guidance + "\n\n") if decision_guidance else ""
+
+    async def deploy(stage: Mapping[str, Any], decided: list[tuple[str, Any]]) -> AsyncIterator[Mapping[str, Any]]:
+        """Run one agents fragment: its reports become its value, and the requests after it list them in *decided*."""
+        own = fragment_models.get(stage["id"]) if fragment_models else None
+        team_client, team_base, team_params = (
+            (own.client, replace(base, model=own.model), own.hyperparams)
+            if own
+            else (client, base, extract_hyperparams(settings, lane="agent"))
+        )
+        yield {"type": "step", "step": "agents"}
+        async for event in agents_step(
+            team_client,
+            team_base,
+            stage,
+            user_message=user_message,
+            context=lorebook_prefix + notes_prefix + decisions_prefix,
+            attachments=attachments,
+            decided_fields=decided,
+            params={**team_params, **reasoning_cfg(reasoning_on, reasoning_prefill)},
+            kv_tracker=kv_tracker,
+            timing_entries=timing_entries,
+        ):
+            if event["type"] != "done":
+                yield event
+                continue
+            team: AgentsResult = event["result"]
+            all_calls.extend(team.calls)
+            if team.reports:
+                extra_fields[stage["id"]] = team.reports
+                decided.append((stage["injection_label"], decided_value(team.reports)))
+        yield {"type": "step", "step": "director"}
 
     t0 = time.monotonic()
     for name in tool_names:
@@ -302,6 +337,10 @@ async def director_pass(
             for stage in stages:
                 if client.is_aborted:
                     break
+                if stage is not None and stage.get("field_type") == AGENTS_FIELD_TYPE:
+                    async for event in deploy(stage, decided):
+                        yield event
+                    continue
                 target = stage["id"] if stage else "moods"
                 # A fragment that names a profile runs its own call there; moods and the speaking plan stay on the Agent lane.
                 own = fragment_models.get(target) if fragment_models and stage and stage is not SPEAKING_PLAN_STAGE else None
@@ -380,18 +419,26 @@ async def director_pass(
                         extra_fields[stage["id"]] = val
                     decided.append((stage["injection_label"], val))
             continue
+        # Without a call per fragment the agents report first, and the combined call directs with their reports in view.
+        reported: list[tuple[str, Any]] = []
+        for stage in interactive_fragments if name == "direct_scene" else ():
+            if stage.get("field_type") == AGENTS_FIELD_TYPE and stage["id"] not in unoffered and not client.is_aborted:
+                async for event in deploy(stage, reported):
+                    yield event
+        if client.is_aborted:
+            break
         # The blob offers every defined fragment; the call is shown, narrowed to,
         # and credited with only the enabled ones that are not resting.
         live_schema = (
             _live_direct_scene_schema(
-                tool_schema, [f for f in interactive_fragments if f["id"] not in unoffered], plans_speakers=plans_speakers
+                tool_schema, [f for f in scene_rows if f["id"] not in unoffered], plans_speakers=plans_speakers
             )
             if name == "direct_scene" and tool_schema
             else tool_schema
         )
         live_fields = set(live_schema["function"]["parameters"]["properties"]) if live_schema else set()
         # Reply keys arrive renamed to stored ids; the schema's property names are their wire forms.
-        live_ids = {f["id"] for f in interactive_fragments if f["id"] not in unoffered} | live_fields.intersection(
+        live_ids = {f["id"] for f in scene_rows if f["id"] not in unoffered} | live_fields.intersection(
             ("moods", _SPEAKING_PLAN_FIELD)
         )
         tool_tail = build_director_tool_prompt(
@@ -400,12 +447,13 @@ async def director_pass(
             active_moods,
             mood_fragments,
             reasoning_on=reasoning_on,
-            interactive_fragments=interactive_fragments,
+            interactive_fragments=scene_rows,
             progressive_state=progressive_state,
             tool_schema=live_schema,
             cast_instruction=speaking_plan_instruction(speaker_keys) if speaker_keys else "",
             resting=resting,
             unavailable_fields=[key for key in scene_fields if key not in live_fields],
+            decided_fields=reported,
         )
         tail = lorebook_prefix + ((notes_prefix + decisions_prefix) if name == "direct_scene" else "") + tool_tail
         content = build_multimodal_content(tail, attachments)
@@ -619,8 +667,12 @@ async def director_stage(
         ):
             if event["type"] == "reasoning":
                 yield {"event": "reasoning", "data": {"pass": "director", "delta": state.add_reasoning("director", event)}}
+            elif event["type"] == "step":
+                yield {"event": "step_start", "data": {"step": event["step"]}}
             elif event["type"] == "failure":
-                yield step_failure_warning(event["error"], "director", stage=STAGE_DIRECTOR)
+                yield step_failure_warning(
+                    event["error"], event.get("step", "director"), stage=STAGE_DIRECTOR, label=event.get("label", "")
+                )
             elif event["type"] == "done":
                 result: DirectorResult = event["result"]
                 state.active_moods = result.active_moods

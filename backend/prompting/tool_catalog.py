@@ -7,6 +7,8 @@ from copy import deepcopy
 from dataclasses import dataclass
 
 from .tool_schemas import (
+    DEPLOY_AGENTS_CHOICE,
+    DEPLOY_AGENTS_TOOL,
     EDITOR_APPLY_PATCH_TOOL,
     EDITOR_FIND_REPLACE_CHOICE,
     EDITOR_FIND_REPLACE_TOOL,
@@ -14,6 +16,8 @@ from .tool_schemas import (
     GIVE_FEEDBACK_CHOICE,
     PROPOSE_WORLD_CHANGES_CHOICE,
     PROPOSE_WORLD_CHANGES_TOOL,
+    REPORT_FINDINGS_CHOICE,
+    REPORT_FINDINGS_TOOL,
     SELECT_LOREBOOK_CHOICE,
     SELECT_LOREBOOK_TOOL,
     UPDATE_STATE_CHOICE,
@@ -31,6 +35,8 @@ BUILTIN_TOOL_ORDER = (
     "update_state",
     "select_lorebook",
     "propose_world_changes",
+    "deploy_agents",
+    "report_findings",
 )
 BUILTIN_TOOL_NAMES = frozenset(BUILTIN_TOOL_ORDER)
 
@@ -52,6 +58,8 @@ _tools: dict[str, dict] = {
     "update_state": {"choice": deepcopy(UPDATE_STATE_CHOICE), "schema": build_state_tool([])},
     "select_lorebook": {"choice": deepcopy(SELECT_LOREBOOK_CHOICE), "schema": deepcopy(SELECT_LOREBOOK_TOOL)},
     "propose_world_changes": {"choice": deepcopy(PROPOSE_WORLD_CHANGES_CHOICE), "schema": deepcopy(PROPOSE_WORLD_CHANGES_TOOL)},
+    "deploy_agents": {"choice": deepcopy(DEPLOY_AGENTS_CHOICE), "schema": deepcopy(DEPLOY_AGENTS_TOOL)},
+    "report_findings": {"choice": deepcopy(REPORT_FINDINGS_CHOICE), "schema": deepcopy(REPORT_FINDINGS_TOOL)},
 }
 assert tuple(_tools) == BUILTIN_TOOL_ORDER
 

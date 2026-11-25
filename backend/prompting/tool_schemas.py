@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from typing import Any
 
-from ..core import StateFragment
+from ..core import AGENTS_FIELD_TYPE, StateFragment
 
 # Agent tool definitions.
 
@@ -55,7 +55,7 @@ def build_direct_scene_tool(interactive_fragments: Sequence[Mapping[str, Any]]) 
     required: list[str] = []
 
     for df in interactive_fragments:
-        if df.get("field_type") in ("post_processing", "decision"):
+        if df.get("field_type") in ("post_processing", "decision", AGENTS_FIELD_TYPE):
             continue
         fid = wire_field(df["id"])
         field_type = df["field_type"]
@@ -279,6 +279,60 @@ def build_state_tool(state_fragments: Sequence[StateFragment]) -> dict:
 
 
 UPDATE_STATE_CHOICE = {"type": "function", "function": {"name": "update_state"}}
+
+
+# The two tools of an agents fragment. Fixed and fragment-independent, like ``select_lorebook``: the fragment's brief, the tasks
+# and the turn's context ride each request.
+DEPLOY_AGENTS_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "deploy_agents",
+        "description": (
+            "Deploy agents for this turn, one per task. Each agent reads the conversation on its own, works only on its "
+            "task, and reports what it finds."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "agents": {
+                    "type": "array",
+                    "description": (
+                        "One entry per agent, in the order their reports should read. Empty when nothing calls for one."
+                    ),
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "description": "A few words naming what this agent covers."},
+                            "task": {
+                                "type": "string",
+                                "description": "The agent's complete instructions: what to work out and what to report.",
+                            },
+                        },
+                        "required": ["name", "task"],
+                    },
+                }
+            },
+            "required": ["agents"],
+        },
+    },
+}
+
+DEPLOY_AGENTS_CHOICE = {"type": "function", "function": {"name": "deploy_agents"}}
+
+REPORT_FINDINGS_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "report_findings",
+        "description": "Report what your task found. The report is added, as written, to the guidance for the next reply.",
+        "parameters": {
+            "type": "object",
+            "properties": {"findings": {"type": "string", "description": "Your findings, stated plainly."}},
+            "required": ["findings"],
+        },
+    },
+}
+
+REPORT_FINDINGS_CHOICE = {"type": "function", "function": {"name": "report_findings"}}
 
 
 EDITOR_REWRITE_TOOL = {

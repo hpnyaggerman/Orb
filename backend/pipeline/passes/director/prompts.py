@@ -42,12 +42,14 @@ def build_director_tool_prompt(
     cast_instruction: str = "",
     resting: frozenset[str] = frozenset(),
     unavailable_fields: Sequence[str] = (),
+    decided_fields: Sequence[tuple[str, Any]] = (),
 ) -> str:
     """Build the combined Director request for one tool.
 
     *tool_schema* is the live view whose parameters the model may fill; *unavailable_fields* are the ones the shared schema
     still offers -- disabled or resting fragments -- which the request names so the model leaves them empty. ``direct_scene``
     lists each live field with its description here, because the shared schema carries fragment fields by name only.
+    *decided_fields* are values this turn already has before the call, which it directs around.
     """
     tool = get_tool(tool_name)
     if not tool:
@@ -75,6 +77,8 @@ def build_director_tool_prompt(
             )
         if unavailable_fields:
             parts.append(f"Interactive fields unavailable this turn (leave empty): {', '.join(unavailable_fields)}")
+        if decided := _decided_part(decided_fields):
+            parts.append(decided)
         parts.append(_moods_options_block(active_moods, mood_fragments, resting))
         parts.append(f'User\'s next message (for context, take this into account when directing):\n"""{user_message}"""')
     return "\n\n".join(parts) + "]"
@@ -82,6 +86,12 @@ def build_director_tool_prompt(
 
 def _render_decided(value: Any) -> str:
     return ", ".join(str(item) for item in value) if isinstance(value, list) else str(value)
+
+
+def _decided_part(decided_fields: Sequence[tuple[str, Any]]) -> str:
+    """The values this turn has settled, as a later request is shown them; empty when there are none."""
+    prior = [f"- {label}: {_render_decided(value)}" for label, value in decided_fields if value]
+    return "Decided so far this turn (build on these, do not contradict):\n" + "\n".join(prior) if prior else ""
 
 
 def build_director_scene_step_prompt(
@@ -118,9 +128,8 @@ def build_director_scene_step_prompt(
         parts.append(f"Field '{fragment_id}' ({hint}): {target_fragment['description']}")
         if cast_instruction:
             parts.append(cast_instruction)
-        prior = [f"- {label}: {_render_decided(value)}" for label, value in decided_fields if value]
-        if prior:
-            parts.append("Decided so far this turn (build on these, do not contradict):\n" + "\n".join(prior))
+        if decided := _decided_part(decided_fields):
+            parts.append(decided)
         if target_fragment["field_type"] == "state" and progressive_prior:
             parts.append(
                 f"Current value (leave the field empty to keep it; write the complete new value only if it changed): "
@@ -129,6 +138,65 @@ def build_director_scene_step_prompt(
 
     parts.append(f'User\'s next message (context):\n"""{user_message}"""')
     return "\n\n".join(parts) + "]"
+
+
+# Opens every request of an agents fragment. The requests put what they share first and their own instruction last, so the
+# orchestrator and its agents differ only at the end.
+_TEAM_PREAMBLE = (
+    "[OOC: Pause before the next reply. A team of agents prepares guidance for it, each agent working on a task of its own."
+)
+
+
+def _team_request(user_message: str, decided_fields: Sequence[tuple[str, Any]], instruction: str) -> str:
+    parts = [_TEAM_PREAMBLE]
+    if decided := _decided_part(decided_fields):
+        parts.append(decided)
+    parts.append(f'User\'s next message (context):\n"""{user_message}"""')
+    parts.append(instruction)
+    return "\n\n".join(parts) + "]"
+
+
+def build_orchestrator_prompt(
+    fragment: Mapping[str, Any], user_message: str, *, max_agents: int, decided_fields: Sequence[tuple[str, Any]] = ()
+) -> str:
+    """Build the request in which an agents fragment's orchestrator sets the tasks.
+
+    The fragment's Description is the orchestrator's brief; no agent is shown it.
+    """
+    tool = require_tool("deploy_agents")["schema"]["function"]
+    floor = "Deploy at least one agent." if fragment.get("required") else "Deploy no agent when nothing calls for one."
+    return _team_request(
+        user_message,
+        decided_fields,
+        f"Call ONLY deploy_agents - {tool['description']}\n"
+        f'You are the team\'s orchestrator for "{fragment["label"]}": {fragment["description"]}\n'
+        f"Set the tasks yourself: one agent per task, at most {max_agents}. Each agent is given its task and none of these "
+        "instructions, reads the same conversation and the user's next message, and reports back; every report is added "
+        f'to the guidance for the next reply under "{fragment["injection_label"]}". Write each task as complete '
+        f"instructions: what to work out and what to report. {floor}",
+    )
+
+
+def build_agent_prompt(
+    fragment: Mapping[str, Any],
+    name: str,
+    task: str,
+    user_message: str,
+    *,
+    team: int,
+    decided_fields: Sequence[tuple[str, Any]] = (),
+) -> str:
+    """Build one deployed agent's request: the task its orchestrator wrote for it is the agent's own prompt."""
+    tool = require_tool("report_findings")["schema"]["function"]
+    role = "the agent" if team == 1 else f"one of {team} agents"
+    return _team_request(
+        user_message,
+        decided_fields,
+        f"Call ONLY report_findings - {tool['description']}\n"
+        f'You are {role} deployed for "{fragment["label"]}". Your task, "{name}": {task}\n'
+        "Work only on this task, from the conversation so far and the user's next message. State what you find plainly "
+        "and compactly; you are not writing the reply.",
+    )
 
 
 def build_lorebook_select_prompt(catalog: str, user_message: str) -> str:

@@ -9,6 +9,8 @@ from .fragment_state import STATE_FIELD_TYPE
 
 FragmentStage = Literal["judge", "director", "state", "editor"]
 FRAGMENT_STAGES: tuple[FragmentStage, ...] = ("judge", "director", "state", "editor")
+# A Director fragment whose value is what the agents report that its own orchestrator call deploys.
+AGENTS_FIELD_TYPE = "agents"
 _EDITOR_FIELD_TYPES = frozenset(("feedback", "post_processing"))
 
 

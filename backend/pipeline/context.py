@@ -10,6 +10,7 @@ from typing import Any, cast
 
 from .. import database as db
 from ..core import (
+    AGENTS_FIELD_TYPE,
     CardScripts,
     CastMember,
     ChatMessage,
@@ -250,16 +251,18 @@ async def _fragment_models(
 ) -> dict[str, FragmentModel]:
     """The model each fragment that names a profile runs its own call on, by fragment id.
 
-    Only individual fragment processing gives a fragment a call of its own. A profile is resolved once however many fragments
-    name it; one that holds no Agent model settings is skipped, and its fragments run on the Agent lane.
+    Only individual fragment processing gives a fragment a call of its own, except an agents fragment, whose calls are its own
+    either way. A profile is resolved once however many fragments name it; one that holds no Agent model settings is skipped,
+    and its fragments run on the Agent lane.
     """
-    if not (agent_enabled(settings) and settings.get("director_individual_fragments")):
+    if not agent_enabled(settings):
         return {}
+    individual = bool(settings.get("director_individual_fragments"))
     by_endpoint: dict[int, FragmentModel | None] = {}
     models: dict[str, FragmentModel] = {}
     for fragment in fragments:
         endpoint_id = fragment.get("profile_endpoint_id")
-        if not endpoint_id:
+        if not endpoint_id or not (individual or fragment.get("field_type") == AGENTS_FIELD_TYPE):
             continue
         if endpoint_id not in by_endpoint:
             overlay = await db.get_agent_lane_overlay(endpoint_id)

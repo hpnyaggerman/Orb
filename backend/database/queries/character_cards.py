@@ -11,6 +11,7 @@ from typing import Any, cast
 import aiosqlite
 
 from ...core import (
+    AGENTS_FIELD_TYPE,
     DECISION_COLUMNS,
     DECISION_FIELD_TYPE,
     DEFAULT_DECISION_INJECT,
@@ -98,7 +99,15 @@ async def get_character_card(card_id: str, include_avatar: bool = False) -> Char
 # Server-side mirror of frontend FRAGMENT_ID_REGEX, plus a length cap: card fragment ids become LLM tool-schema property names,
 # and some backends enforce a strict charset/length on those.
 _CARD_FRAGMENT_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-_INTERACTIVE_FIELD_TYPES = {"string", "array", STATE_FIELD_TYPE, "feedback", "post_processing", DECISION_FIELD_TYPE}
+_INTERACTIVE_FIELD_TYPES = {
+    "string",
+    "array",
+    AGENTS_FIELD_TYPE,
+    STATE_FIELD_TYPE,
+    "feedback",
+    "post_processing",
+    DECISION_FIELD_TYPE,
+}
 
 
 def _card_fragment_entries(raw: Any) -> list[dict]:

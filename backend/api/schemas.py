@@ -338,7 +338,7 @@ class InteractiveFragmentCreate(_DecisionFields, _StateFields):
     id: str
     label: str
     description: str
-    field_type: Literal["string", "array", "state", "feedback", "post_processing", "decision"] = "string"
+    field_type: Literal["string", "array", "agents", "state", "feedback", "post_processing", "decision"] = "string"
     required: bool = False
     enabled: bool = True
     injection_label: str
@@ -352,7 +352,7 @@ class InteractiveFragmentCreate(_DecisionFields, _StateFields):
 class InteractiveFragmentUpdate(_DecisionFields, _StateFields):
     label: str | None = None
     description: str | None = None
-    field_type: Literal["string", "array", "state", "feedback", "post_processing", "decision"] | None = None
+    field_type: Literal["string", "array", "agents", "state", "feedback", "post_processing", "decision"] | None = None
     required: bool | None = None
     enabled: bool | None = None
     injection_label: str | None = None

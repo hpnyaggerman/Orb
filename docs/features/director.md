@@ -51,6 +51,7 @@ Writer. Describe the value you want and include examples when useful.
 |---|---|
 | **Single** | One text value, such as `Pacing: slow burn`. |
 | **List** | Several values shown as a list, such as active plot threads. |
+| **Agents** | Reports from a team of agents the fragment deploys for the turn, each on a task its orchestrator sets. See [Agents Fragments](agents-fragments.md). |
 | **Feedback** | A note shown to you after the reply. See [Feedback Fragments](feedback-fragments.md). |
 | **State** | A value or a list kept across turns on the conversation branch, such as trust, an inventory, or open threads. See [State Fragments](state-fragments.md). |
 | **Post-processing** | An editing instruction applied to the completed reply. See [Post-processing Fragments](post-processing-fragments.md). |

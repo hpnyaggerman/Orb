@@ -310,6 +310,15 @@ const INTERACTIVE_FRAGMENT_EXAMPLES = {
     inj_hint: "sent to the writer",
     desc_hint: "tells the Director what this is about",
   },
+  agents: {
+    id: "e.g. plot_threads",
+    label: "e.g. Plot Threads",
+    injection_label: "e.g. Plot threads in play",
+    description:
+      "Find the plot points the user's message touches. For each one, deploy an agent to trace how it has developed so far and which beats are still open.",
+    inj_hint: "heading the agents' reports are sent to the writer under",
+    desc_hint: "the brief the orchestrator sets each agent's task from",
+  },
   state: {
     id: "e.g. trust",
     label: "e.g. Trust",
@@ -420,6 +429,8 @@ function updateInteractiveFragmentExample(fieldType) {
   if (gateRow) gateRow.style.display = fieldType === "post_processing" ? "" : "none";
   const profileRow = document.getElementById("interactive-frag-profile-row");
   if (profileRow) profileRow.style.display = PROFILE_TYPES.has(fieldType) ? "" : "none";
+  const profileHint = document.getElementById("interactive-frag-profile-hint");
+  if (profileHint) profileHint.textContent = _profileHint(fieldType);
   _repaintGateNote();
   _syncStateControls();
   const decisionSection = document.getElementById("decision-section");
@@ -534,6 +545,7 @@ function _interactiveFragFormHtml(d, isEdit) {
         <select id="interactive-frag-type" data-wf-action="fragments:exampleType" data-wf-on="change">
           <option value="string" ${d.field_type === "string" ? "selected" : ""}>single</option>
           <option value="array" ${d.field_type === "array" ? "selected" : ""}>list</option>
+          <option value="agents" ${d.field_type === "agents" ? "selected" : ""}>agents (deploys a team)</option>
           <option value="state" ${d.field_type === "state" ? "selected" : ""}>state (kept across turns)</option>
           <option value="feedback" ${d.field_type === "feedback" ? "selected" : ""}>feedback (note to you)</option>
           <option value="post_processing" ${d.field_type === "post_processing" ? "selected" : ""}>post-processing (edits reply)</option>
@@ -588,8 +600,19 @@ function _readInteractiveFragForm() {
   return fieldType === "decision" ? { ...base, ...readDecisionFields() } : base;
 }
 
-// The fragment types that get a model call of their own under individual fragment processing, and so may name a profile.
-const PROFILE_TYPES = new Set(["string", "array", "state"]);
+// The fragment types that get a model call of their own, and so may name a profile: an agents fragment always, the others
+// under individual fragment processing.
+const PROFILE_TYPES = new Set(["string", "array", "agents", "state"]);
+
+function _ownCalls(fieldType) {
+  return fieldType === "agents" || S.directorIndividualFragments;
+}
+
+function _profileHint(fieldType) {
+  return fieldType === "agents"
+    ? "(runs the orchestrator and its agents)"
+    : "(runs this fragment's own call when Individual fragment processing is on)";
+}
 
 // Global fragments only: a card travels between installs, and profile ids do not.
 function _profileFieldHtml(d) {
@@ -601,7 +624,7 @@ function _profileFieldHtml(d) {
     .join("");
   return `
     <div class="field" id="interactive-frag-profile-row" style="${PROFILE_TYPES.has(d.field_type) ? "" : "display:none"}">
-      <label>Profile <span style="font-size:11px;color:var(--text-muted)">(runs this fragment's own call when Individual fragment processing is on)</span></label>
+      <label>Profile <span id="interactive-frag-profile-hint" style="font-size:11px;color:var(--text-muted)">${_profileHint(d.field_type)}</span></label>
       <select id="interactive-frag-profile">
         <option value="">Agent (default)</option>
         ${options}
@@ -612,7 +635,7 @@ function _profileFieldHtml(d) {
 function _profileBadge(f) {
   const profile = PROFILE_TYPES.has(f.field_type) && (S.endpoints || []).find((e) => e.id === f.profile_endpoint_id);
   if (!profile) return "";
-  const on = S.directorIndividualFragments;
+  const on = _ownCalls(f.field_type);
   const title = `Runs on the profile "${profileLabel(profile)}"${on ? "" : " once Individual fragment processing is on"}`;
   return ` <span class="frag-type-badge${on ? "" : " frag-badge-inactive"}" title="${escAttr(title)}">@</span>`;
 }
@@ -715,7 +738,9 @@ function _interactiveTypeBadge(f) {
         ? ` <span class="frag-type-badge" title="Post-processing fragment">P</span>`
         : f.field_type === "decision"
           ? ` <span class="frag-type-badge" title="Decision fragment">?</span>`
-          : "";
+          : f.field_type === "agents"
+            ? ` <span class="frag-type-badge" title="Agents fragment: its orchestrator deploys agents, and their reports go to the writer">A</span>`
+            : "";
 }
 
 /** Why a state fragment's automatic updates do not run, or "" when they do. */

@@ -214,8 +214,8 @@ async def test_builtin_tool_order_reaches_raw_http_transport_byte_exact(provider
     expected = anthropic.build_request_body(openai_body, endpoint, model) if provider == "anthropic" else openai_body
     assert captured == [json.dumps(expected, separators=(",", ":"), ensure_ascii=False)]
     expected_bytes = {
-        "openai": (5898, "4531adb409d2c9e58066fbd207b08d9a5b7e72ba87d13cfaa6d845e5a1b8c62b"),
-        "anthropic": (6262, "d04735c22eacfccb4e2a23844390dd878a26652dca9cb73481fbf0cb73ad3d47"),
+        "openai": (6898, "6eac5888344c358568955e67c1d994302e201fcfda17bbb58c2395b4aace81b5"),
+        "anthropic": (7319, "2a104fd8a885440308fcce0c7e7eb342d471332a6489f2922871af6e85b3fff6"),
     }
     assert (len(captured[0]), hashlib.sha256(captured[0].encode()).hexdigest()) == expected_bytes[provider]
 

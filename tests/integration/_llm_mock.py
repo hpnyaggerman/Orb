@@ -18,6 +18,8 @@ _PASS_BY_FUNCTION = {
     "editor_rewrite": "editor",
     "editor_find_replace": "post_processing",
     "direct_scene": "director",
+    "deploy_agents": "director",
+    "report_findings": "director",
     "give_feedback": "feedback",
     "update_state": "state",
     "propose_world_changes": "world_change",

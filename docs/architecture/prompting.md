@@ -59,6 +59,8 @@ Built-in tools use this order:
     "update_state",
     "select_lorebook",
     "propose_world_changes",
+    "deploy_agents",
+    "report_findings",
 )
 ```
 

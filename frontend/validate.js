@@ -216,7 +216,7 @@ function validateMoodFragment(data) {
   return text.valid ? integerRange(data.cooldown_turns, 0, 50, "Cooldown") : text;
 }
 
-const FRAGMENT_FIELD_TYPES = ["string", "array", "state", "feedback", "post_processing", "decision"];
+const FRAGMENT_FIELD_TYPES = ["string", "array", "agents", "state", "feedback", "post_processing", "decision"];
 const STATE_SETTINGS = {
   state_mode: ["value", "entries"],
   state_update: ["after_reply", "before_writer", "manual"],

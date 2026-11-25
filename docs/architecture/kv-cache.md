@@ -156,7 +156,8 @@ and ignore a "Required:" line in the trailing request; a disabled required field
 is filled and dropped. Per-fragment Director mode leaves `required` empty, since
 each step fills one field. `give_feedback` and `update_state` carry no
 `required`, and `give_feedback` joins the list once any feedback fragment is
-defined. A fragment-built property carries its
+defined. `deploy_agents` and `report_findings`, fixed schemas, join it while an
+agents fragment is switched on. A fragment-built property carries its
 name and type only. The blob reaches every call on the lane, the Writer's
 included in single-model mode, so a description there would put a disabled
 fragment's instructions in front of the reply. Code-authored properties
