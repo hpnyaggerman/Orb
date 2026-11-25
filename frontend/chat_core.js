@@ -120,6 +120,7 @@ export const ICON_REROLL = `<svg viewBox="0 0 24 24" fill="none" stroke="current
 export const ICON_DEL = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" width="15" height="15"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`;
 const ICON_CLEAR = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" width="15" height="15"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg>`;
 const ICON_SUPER_REGEN = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" width="15" height="15"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>`;
+const ICON_MAGIC_PASSAGE = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" width="15" height="15"><path d="M15 4V2"/><path d="M8 9h2"/><path d="M20 9h2"/><path d="M15 9h.01"/><path d="M17.8 6.2 19 5"/><path d="m3 21 9-9"/><path d="M12.2 6.2 11 5"/><path d="M16 15h-2v6h2"/><path d="M20 15h2v6h-2"/></svg>`;
 const ICON_MAGIC = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" width="15" height="15"><path d="M15 4V2"/><path d="M15 16v-2"/><path d="M8 9h2"/><path d="M20 9h2"/><path d="M17.8 11.8 19 13"/><path d="M15 9h.01"/><path d="M17.8 6.2 19 5"/><path d="m3 21 9-9"/><path d="M12.2 6.2 11 5"/></svg>`;
 const ICON_PROSE_REWRITE = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" width="15" height="15"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H18v14H6.5A2.5 2.5 0 0 0 4 19.5z"/><path d="M4 5.5v14"/><path d="M8 7h6"/><path d="M8 11h4"/><path d="m15 19 1.5 1.5L21 16"/></svg>`;
 const ICON_SEND = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" width="15" height="15"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>`;
@@ -163,6 +164,12 @@ export function buildMsgToolbar(m) {
       ? `<button class="msg-btn-magic" data-wf-action="chat:toggleMagic" data-msg-id="${m.id}" title="Magic Rewrite">${ICON_MAGIC}</button>`
       : "";
 
+  // The stylesheet shows it while text of this reply is selected, which message_selection.js marks on the message.
+  const magicPassageBtn =
+    isAssistant && m.id
+      ? `<button class="msg-btn-magic-passage" data-wf-action="chat:magicPassage" data-msg-id="${m.id}" title="Magic Rewrite of the selected text">${ICON_MAGIC_PASSAGE}</button>`
+      : "";
+
   const canProseRewrite =
     isAssistant &&
     m.id &&
@@ -174,9 +181,13 @@ export function buildMsgToolbar(m) {
     ? `<button class="msg-btn-prose-rewrite" data-wf-action="messages:proseRewrite" data-msg-id="${m.id}" title="${proseRewriteTitle}"${S.proseRewriteMsgId ? " disabled" : ""}>${ICON_PROSE_REWRITE}</button>`
     : "";
 
+  const passage = S.magicPassage?.msgId === m.id ? S.magicPassage.text : "";
+  const magicHint = passage
+    ? `Rewrite "${passage.length > 28 ? `${passage.slice(0, 28)}...` : passage}": direction`
+    : "Direction/Fix...";
   const magicInput =
     isAssistant && m.id && S.magicInputMsgId === m.id
-      ? `<span class="magic-input-wrap" id="magic-wrap-${m.id}"><input class="magic-input" type="text" placeholder="Direction/Fix..." id="magic-input-${m.id}" data-wf-action="chat:magicKey" data-wf-on="keydown" data-msg-id="${m.id}" autofocus><button class="magic-apply" data-wf-action="chat:submitMagic" data-msg-id="${m.id}" title="Apply">${ICON_SEND}</button></span>`
+      ? `<span class="magic-input-wrap" id="magic-wrap-${m.id}"><input class="magic-input" type="text" placeholder="${escAttr(magicHint)}" id="magic-input-${m.id}" data-wf-action="chat:magicKey" data-wf-on="keydown" data-msg-id="${m.id}" autofocus><button class="magic-apply" data-wf-action="chat:submitMagic" data-msg-id="${m.id}" title="Apply">${ICON_SEND}</button></span>`
       : "";
 
   const slopBtn =
@@ -195,7 +206,7 @@ export function buildMsgToolbar(m) {
       ? `<button data-wf-action="inspector:clearDiff" title="Clear diff highlights" class="btn-clear-diff">${ICON_CLEAR}</button>`
       : "";
 
-  return `${editBtn}${forkBtn}${regenBtn}${superRegenBtn}${magicBtn}${proseRewriteBtn}${magicInput}${slopBtn}${_renderExtraButtons(m)}${delBtn}${diffBtn}`;
+  return `${editBtn}${forkBtn}${regenBtn}${superRegenBtn}${magicBtn}${magicPassageBtn}${proseRewriteBtn}${magicInput}${slopBtn}${_renderExtraButtons(m)}${delBtn}${diffBtn}`;
 }
 
 function _renderExtraButtons(msg) {

@@ -48,6 +48,7 @@ export const S = {
   editingMsgId: null,
   forkEditMsgId: null, // message being edited and forked
   magicInputMsgId: null,
+  magicPassage: null, // the selected passage the open Magic input rewrites: { msgId, start, text }
   editingPendingUserMsg: false, // pending user message is being edited
   pendingUserMsgEdit: null, // edited content for the pending user message
   queuedEdits: {}, // edits saved after the current stream ends
@@ -193,7 +194,7 @@ for (const [key, view] of Object.entries(settingViews)) {
 // UI reads the selected conversation; asynchronous operations retain this object.
 const conversationKeys = `
   conversationLoading workflowPhases castSetupBusy messages queuedEdits editingMsgId forkEditMsgId
-  magicInputMsgId editingPendingUserMsg pendingUserMsgEdit renderWindowStart turn proseRewriteMsgId streamOp
+  magicInputMsgId magicPassage editingPendingUserMsg pendingUserMsgEdit renderWindowStart turn proseRewriteMsgId streamOp
   expressionPlayback attachments contextSize pendingRefineDiff editorDraftBaseline turnError groupCast
   pinnedSpeakerId consumedSpeakerId directorState
   lastDirectorData reasoningDirector reasoningWriter reasoningEditor lastFeedback lastState lastDecisions

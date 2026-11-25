@@ -60,6 +60,7 @@ import { refreshCharacters } from "./library_sidebar.js";
 import { fitMessageCards } from "./message_fit.js";
 import { renderMessageDiffHtml, renderMessageHtml } from "./message_html.js";
 import { REASONING_PASSES, rememberBoxScrolls } from "./message_inspector.js";
+import { pressedSelection } from "./message_selection.js";
 import { beginStream, finish } from "./operations.js";
 import { ensurePersonaPinned } from "./settings_personas.js";
 import { sseEvents, streamPost, unescapeSSE } from "./sse.js";
@@ -1201,8 +1202,10 @@ async function superRegenerate(msgId) {
   });
 }
 
-function toggleMagicInput(msgId) {
-  S.magicInputMsgId = S.magicInputMsgId === msgId ? null : msgId;
+/** Open the Magic input of reply *msgId*, or close it when it is open; for a *passage* of the reply it opens and stays open. */
+function toggleMagicInput(msgId, passage = null) {
+  S.magicInputMsgId = !passage && S.magicInputMsgId === msgId ? null : msgId;
+  S.magicPassage = passage;
   renderMessages();
   if (S.magicInputMsgId !== msgId) return;
 
@@ -1214,7 +1217,8 @@ function toggleMagicInput(msgId) {
   const onMouseDown = (e) => {
     const wrap = document.getElementById(`magic-wrap-${msgId}`);
     if (wrap?.contains(e.target)) return;
-    if (e.target.closest(".msg-btn-magic")) {
+    // Its own buttons re-open or close the input themselves; closing it here would replace the button under the pointer.
+    if (e.target.closest(".msg-btn-magic, .msg-btn-magic-passage")) {
       document.removeEventListener("mousedown", onMouseDown);
       return;
     }
@@ -1225,6 +1229,19 @@ function toggleMagicInput(msgId) {
     }
   };
   document.addEventListener("mousedown", onMouseDown);
+}
+
+/** Open the Magic input of reply *msgId* for the text selected in it as *button* was pressed. */
+function magicPassage(msgId, button) {
+  const selection = pressedSelection(button, msgId);
+  if (!selection) {
+    toast(
+      selection === false ? "Couldn't match the selection to this message's text" : "Select the text to rewrite first",
+      true,
+    );
+    return;
+  }
+  toggleMagicInput(msgId, { msgId, start: selection.start, text: selection.text });
 }
 
 function handleMagicKey(event, msgId) {
@@ -1243,14 +1260,16 @@ async function submitMagicRewrite(msgId) {
   const direction = input.value.trim();
   if (!direction) return;
   if (!S.activeConvId || !canStartGeneration()) return;
+  const passage = S.magicPassage?.msgId === msgId ? S.magicPassage : null;
   S.magicInputMsgId = null;
-  await startMagicRewrite(msgId, direction);
+  await startMagicRewrite(msgId, direction, passage);
 }
 
-function startMagicRewrite(msgId, direction) {
+/** Magic Rewrite of reply *msgId*, or of the *passage* selected in it. */
+function startMagicRewrite(msgId, direction, passage = null) {
   return runStreamRequest(
     convUrl(S.activeConvId, "messages", msgId, "magic_rewrite"),
-    { direction },
+    passage ? { direction, selection: { start: passage.start, text: passage.text } } : { direction },
     {
       cutoffMsgId: msgId,
     },
@@ -1320,6 +1339,7 @@ registerActions("chat", {
   regenerateFromUser: (el) => regenerateFromUser(Number(el.dataset.msgId)),
   superRegenerate: (el) => superRegenerate(Number(el.dataset.msgId)),
   toggleMagic: (el) => toggleMagicInput(Number(el.dataset.msgId)),
+  magicPassage: (el) => magicPassage(Number(el.dataset.msgId), el),
   magicKey: (el, e) => handleMagicKey(e, Number(el.dataset.msgId)),
   submitMagic: (el) => submitMagicRewrite(Number(el.dataset.msgId)),
 });

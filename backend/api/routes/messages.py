@@ -226,8 +226,12 @@ async def api_magic_rewrite_msg(
     data: MagicRewriteMsg,
     _conv: ConversationRow = Depends(require_conversation),  # noqa: B008
 ):
-    """Magic rewrite: runs the full pipeline as a new sibling steered by a user-supplied direction."""
-    return pipeline_sse_response(lambda tok: handle_magic_rewrite(cid, msg_id, data.direction, abort_token=tok), request, cid)
+    """Magic rewrite: runs the full pipeline as a new sibling steered by a user-supplied direction, for a selection of the reply
+    or for all of it."""
+    passage = (data.selection.start, data.selection.text) if data.selection else None
+    return pipeline_sse_response(
+        lambda tok: handle_magic_rewrite(cid, msg_id, data.direction, abort_token=tok, passage=passage), request, cid
+    )
 
 
 def _selected(content: str, selection: ProseRewriteSelection) -> bool:

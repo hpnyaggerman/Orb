@@ -189,6 +189,8 @@
 .msg-toolbar .msg-btn-del { color: var(--red); opacity: .6; }
 .msg-toolbar .msg-btn-del:hover { color: var(--red); opacity: 1; background: var(--bg-hover); }
 .message.user .msg-toolbar { justify-content: flex-end; }
+.msg-toolbar .msg-btn-magic-passage { display: none; }
+.message.has-selection .msg-toolbar .msg-btn-magic-passage { display: block; }
 .magic-input-wrap { display: inline-flex; align-items: center; gap: 4px; flex: 1; min-width: 0; max-width: 240px; }
 .magic-input { flex: 1; min-width: 0; padding: 3px 8px; font-size: 12px; border: 1px solid var(--border);
   border-radius: 4px; color: var(--text-primary); outline: none; }

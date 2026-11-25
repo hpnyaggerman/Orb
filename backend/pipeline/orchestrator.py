@@ -26,6 +26,7 @@ from .failures import (
 from .passes.director import apply_state_step_result, cooldown, director_stage, state_event_payload
 from .passes.editor import editor_stage
 from .passes.judge import JudgeConfig, JudgeResult
+from .passes.passage import Frame, write_passage
 from .passes.state import StateContract, StateStepResult, offered_state_ids, state_step
 from .passes.writer import strip_speaker_label, writer_stage
 from .sheet_update import sheet_update_stage
@@ -182,6 +183,7 @@ async def run_pipeline(
     state_contract: StateContract | None = None,
     judge_config: JudgeConfig | None = None,
     fragment_models: Mapping[str, FragmentModel] | None = None,
+    frame: Frame | None = None,
 ) -> AsyncIterator[PipelineEvent]:
     """Run the director -> writer -> editor passes for one turn.
 
@@ -190,6 +192,9 @@ async def run_pipeline(
 
     A stop during the director pass exits cleanly with no output. A stop during the writer pass still emits ``_result`` with the
     partial draft so persistence can save it.
+
+    With a *frame*, the Writer writes one passage of a reply that otherwise stands, and every stage after it works on that
+    reply with the passage in its place.
     """
     if macros is None:
         macros = Macros("User", "")
@@ -256,21 +261,19 @@ async def run_pipeline(
         # A group speaker starts from the shared Director, not the previous speaker's completed timings.
         yield latency_event(state)
 
-    async for ev in staged(
-        STAGE_WRITER,
-        writer_stage(
-            cfg,
-            state,
-            settings=settings,
-            attachments=attachments,
-            kv_tracker=kv_tracker,
-            depth_block=lorebook.depth_block,
-            speaker=speaker,
-            speaker_cue=speaker_cue,
-            macros=macros,
-            context_mode=context_mode,
-        ),
-    ):
+    writing = writer_stage(
+        cfg,
+        state,
+        settings=settings,
+        attachments=attachments,
+        kv_tracker=kv_tracker,
+        depth_block=lorebook.depth_block,
+        speaker=speaker,
+        speaker_cue=speaker_cue,
+        macros=macros,
+        context_mode=context_mode,
+    )
+    async for ev in staged(STAGE_WRITER, writing if frame is None else write_passage(frame, state, writing)):
         yield ev
 
     # Aborted mid-writer: persist partial output and skip remaining passes.

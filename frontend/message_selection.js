@@ -53,6 +53,20 @@ document.addEventListener(
   true,
 );
 
+const messageOf = (node) => (node?.nodeType === 1 ? node : node?.parentElement)?.closest?.(".message") ?? null;
+
+// The message whose text is selected carries a mark, for a control that only makes sense with a selection.
+document.addEventListener("selectionchange", () => {
+  const range = liveRange();
+  const message = range && !range.collapsed ? messageOf(range.startContainer) : null;
+  const body = message?.querySelector(".msg-body");
+  const holder = body && message === messageOf(range.endContainer) && range.intersectsNode(body) ? message : null;
+  for (const marked of document.querySelectorAll(".message.has-selection")) {
+    if (marked !== holder) marked.classList.remove("has-selection");
+  }
+  holder?.classList.add("has-selection");
+});
+
 /** *range* within message *msgId*, mapped onto its saved text as `selectionInSource` does. */
 export function rangeInMessage(range, msgId) {
   const source = S.messages.find((m) => m.id === msgId)?.content || "";

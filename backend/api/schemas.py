@@ -831,6 +831,8 @@ class RegenerateMsg(BaseModel):
 # a client override could only disagree with history.
 class MagicRewriteMsg(BaseModel):
     direction: str
+    # The passage to rewrite, when it is not the whole reply.
+    selection: ProseRewriteSelection | None = None
 
 
 class ProseRewriteSelection(BaseModel):

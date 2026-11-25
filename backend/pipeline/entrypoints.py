@@ -30,6 +30,7 @@ from .passes.judge import (
     judge_pass,
     stored_evaluations,
 )
+from .passes.passage import Frame, passage_steer
 from .passes.writer import continue_pass, raw_continue_pass
 from .persistence import ResultCallback, consume_pipeline, conversation_log_writer
 from .predicates import agent_enabled
@@ -384,11 +385,13 @@ async def _generate_reply(
     log_turn_index: int,
     editor_audit_history: Sequence[Mapping[str, Any]] | None = None,
     decision_input: tuple[Sequence[Mapping[str, Any]], str] | None = None,
+    frame: Frame | None = None,
 ) -> AsyncIterator[PublicTurnEvent]:
     """Run setup, pipeline and persistence, yielding SSE events.
 
     The user row must already be saved. user_message may be steered while last_user_message retains the original. decision_input
-    overrides the Judge's (history, request); None uses the Writer input.
+    overrides the Judge's (history, request); None uses the Writer input. With a *frame*, the Writer writes one passage of the
+    reply the frame holds.
     """
     decision_history, decision_request = decision_input or (history, user_message)
     opened: _OpenedTurn | None = None
@@ -442,6 +445,7 @@ async def _generate_reply(
         state_contract=ctx.state_contract,
         judge_config=ctx.judge_config,
         fragment_models=ctx.fragment_models,
+        frame=frame,
     )
     async for event in consume_pipeline(
         pipeline,
@@ -494,6 +498,7 @@ async def _generate_group_exchange(
     editor_audit_history: Sequence[Mapping[str, Any]] | None = None,
     decision_exchange_id: str | None = None,
     decision_steering: str = "",
+    frame: Frame | None = None,
 ) -> AsyncIterator[PublicTurnEvent]:
     """Run one shared Director setup followed by zero or more speaker pipelines."""
     settings = ctx.settings
@@ -718,6 +723,8 @@ async def _generate_group_exchange(
             state_contract=ctx.state_contract,
             judge_config=ctx.judge_config,
             fragment_models=ctx.fragment_models,
+            # A passage is rewritten in one reply, the pinned speaker's.
+            frame=frame if pinned_speaker_id else None,
         )
         persisted_id: int | None = None
         persisted_content = ""
@@ -1246,12 +1253,16 @@ async def _regenerate_with_steering(
     abort_token: AbortToken | None = None,
     *,
     log_label: str = "Steered regenerate",
+    passage: tuple[int, str] | None = None,
 ) -> AsyncIterator[PublicTurnEvent]:
     """Regenerate an assistant reply as a new sibling, steered by an OOC message.
 
     Extends history with the original exchange so the model sees what it wrote, then runs the full pipeline with *steer_msg* as
     the current-turn user message: the director reads it when shaping the scene and the writer rewrites against it. The original
     reply is left intact on its own branch.
+
+    *passage*, an offset into the reply and the text found there, limits the Writer to that passage: the sibling is the reply
+    with the Writer's text in its place.
     """
 
     async def _body(ctx: PipelineContext) -> AsyncIterator[PublicTurnEvent]:
@@ -1267,6 +1278,12 @@ async def _regenerate_with_steering(
             yield {"event": "error", "data": "Parent message not found"}
             return
         user_content = user_msg["content"] if user_msg is not None else ""
+        frame: Frame | None = None
+        if passage is not None:
+            frame = Frame.around(str(target.get("content") or ""), *passage)
+            if frame is None:
+                yield {"event": "error", "data": "The reply changed after that text was selected; select it again"}
+                return
 
         history, attachments = await _prepare_regen_context(ctx, conversation_id, target, user_msg)
 
@@ -1302,6 +1319,7 @@ async def _regenerate_with_steering(
                 # Judge the original exchange input; include steering separately.
                 decision_exchange_id=str(target.get("exchange_id") or "") or None,
                 decision_steering=steer_msg,
+                frame=frame,
             ):
                 yield event
             return
@@ -1321,6 +1339,7 @@ async def _regenerate_with_steering(
             editor_audit_history=history,
             # Judge the original request plus steering, before the replaced reply.
             decision_input=(history, "\n\n".join(part for part in (user_content, steer_msg) if part)),
+            frame=frame,
         ):
             yield event
 
@@ -1347,16 +1366,21 @@ _MAGIC_STEER_SUFFIX = ". Keep it consistent with the established scene, characte
 
 
 async def handle_magic_rewrite(
-    conversation_id: str, assistant_msg_id: int, direction: str, abort_token: AbortToken | None = None
+    conversation_id: str,
+    assistant_msg_id: int,
+    direction: str,
+    abort_token: AbortToken | None = None,
+    *,
+    passage: tuple[int, str] | None = None,
 ) -> AsyncIterator[PublicTurnEvent]:
-    """Rewrite an assistant reply following a user-supplied direction.
+    """Rewrite an assistant reply, or one *passage* of it, following a user-supplied direction.
 
     Entry point for ``POST /messages/{id}/magic_rewrite``. Wraps *direction* in an OOC steering message and regenerates as a new
     sibling branch. The message is assembled by concatenation rather than string formatting so braces in *direction* are inert
     (it is macro-resolved downstream).
     """
-    steer = _MAGIC_STEER_PREFIX + direction + _MAGIC_STEER_SUFFIX
+    steer = _MAGIC_STEER_PREFIX + direction + _MAGIC_STEER_SUFFIX if passage is None else passage_steer(passage[1], direction)
     async for event in _regenerate_with_steering(
-        conversation_id, assistant_msg_id, steer, abort_token, log_label="Magic rewrite"
+        conversation_id, assistant_msg_id, steer, abort_token, log_label="Magic rewrite", passage=passage
     ):
         yield event
