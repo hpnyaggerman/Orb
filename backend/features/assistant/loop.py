@@ -12,7 +12,7 @@ from typing import Any, TypeVar, cast
 
 from pydantic import ValidationError
 
-from ...core import ChatMessage, WireMessage, agent_lane_cut_off, extract_hyperparams
+from ...core import ChatMessage, WireMessage, extract_hyperparams
 from ...core.llm_types import CompletionMessage
 from ...core.settings import Settings
 from ...inference import (
@@ -31,6 +31,7 @@ from ...inference import (
 from .contracts import (
     IMAGE_CONTEXT_CHARS,
     MAX_MODEL_CALLS,
+    MAX_OUTPUT_TOKENS,
     MAX_RESULT_CHARS,
     MAX_SAME_CALLS,
     MAX_TOOL_EXECUTIONS,
@@ -67,6 +68,7 @@ _CONTEXT_CHANGED = "This request ends here, since what it would read next has ch
 _DELIVERED = "Shown to the user."
 _ANSWER_NOW = "Write your complete final answer to the user now, as plain text."
 _NO_ANSWER = "The model's reply held no answer."
+_OUTPUT_LIMIT = f"The model's reply was cut off at the assistant's output limit of {MAX_OUTPUT_TOKENS:,} tokens."
 _CUT_OFF = (
     "[Nothing ran: the previous reply was cut off at the output limit before it was complete. Make it smaller: change a "
     "long text with find_replace, one part at a time, or give a shorter answer.]"
@@ -434,9 +436,9 @@ async def run_assistant(
         schemas = [reply_tool(), *(tool_schema(tool, described=True) for tool in tools)]
     else:
         schemas = [step, *(tool_schema(tool) for tool in tools if tool.takes_arguments)]
-    # The same call path and samplers as the pipeline's agent passes: the lane's own hyperparameters, its max_tokens included,
-    # with the system prompt and the conversation so far as the cached prefix every call of the run shares.
-    samplers = extract_hyperparams(settings, lane="agent")
+    # The same call path and samplers as the pipeline's agent passes, the lane's own hyperparameters except its max_tokens, with
+    # the system prompt and the conversation so far as the cached prefix every call of the run shares.
+    samplers = {**extract_hyperparams(settings, lane="agent"), "max_tokens": MAX_OUTPUT_TOKENS}
 
     system: ChatMessage = {
         "role": "system",
@@ -570,7 +572,7 @@ async def run_assistant(
             note = ""
             # A reply cut at the budget can decode to arguments that look complete while missing their tail.
             if response.get("finish_reason") == "length":
-                problem, note = agent_lane_cut_off(settings), _CUT_OFF
+                problem, note = _OUTPUT_LIMIT, _CUT_OFF
             else:
                 # Only arguments that arrived as one whole object: a salvaged or degraded ``{}`` would run as another call,
                 # its optional fields filled with defaults that name a different target.
@@ -599,7 +601,7 @@ async def run_assistant(
             response = await issue("answer", schemas, "none", note)
             text = str(response.get("content") or "").strip()
             if response.get("finish_reason") == "length":
-                problem, note = agent_lane_cut_off(settings), _CUT_OFF
+                problem, note = _OUTPUT_LIMIT, _CUT_OFF
             elif text:
                 return response, text
             else:

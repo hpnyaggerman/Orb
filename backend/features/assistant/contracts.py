@@ -18,6 +18,9 @@ from ...core.utils import CHARS_PER_TOKEN
 # Budgets for one run. Model calls include retries.
 MAX_TOOL_EXECUTIONS = 24
 MAX_MODEL_CALLS = 60
+# The assistant's output limit per call, its own rather than the Agent lane's Max Tokens: it writes whole documents, fields and
+# long answers, and thinks first with Think on, where the lane's other calls write short tool arguments.
+MAX_OUTPUT_TOKENS = 20_000
 # The same tool with the same arguments, back to back: the model is not taking in the results.
 MAX_SAME_CALLS = 3
 # The longest system prompt the options take, and the longest text one edit argument carries.

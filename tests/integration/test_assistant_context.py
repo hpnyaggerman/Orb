@@ -9,6 +9,7 @@ from backend.database import get_settings
 from backend.features.assistant import AssistantUnavailable, RequestMark, Transcript, run_assistant, session
 from backend.features.assistant.contracts import (
     MAX_CONTEXT_TOKENS,
+    MAX_OUTPUT_TOKENS,
     MIN_CONTEXT_TOKENS,
     AssistantTool,
     ToolArguments,
@@ -178,3 +179,19 @@ def test_the_migration_gives_an_earlier_database_the_default_size(tmp_path):
     fresh = sqlite3.connect(tmp_path / "empty.db")
     migrate(fresh)
     assert fresh.execute("SELECT name FROM sqlite_master").fetchall() == []
+
+
+async def test_every_call_may_write_20000_tokens_whatever_the_agent_lane_allows(client, monkeypatch):
+    sent = []
+
+    async def complete(self, **kwargs):
+        sent.append(kwargs.get("max_tokens"))
+        yield ({"type": "done", "message": {"content": "", "finish_reason": "length"}} if len(sent) < 3 else _reply("Done."))
+
+    monkeypatch.setattr(LLMClient, "complete", complete)
+    settings = {**(await get_settings()), "agent_max_tokens": 4096, "max_tokens": 4096}
+    client_ = LLMClient("http://127.0.0.1:9/v1")
+    run = run_assistant(client_, "m", settings=settings, tools=[_READER], request="Hi.", view=ViewContext("library"))
+    with pytest.raises(AssistantUnavailable, match="assistant's output limit of 20,000 tokens"):
+        [event async for event in run]
+    assert MAX_OUTPUT_TOKENS == 20_000 and sent == [20_000, 20_000]
