@@ -16,8 +16,8 @@ from ...core.settings import Settings
 from ...core.utils import CHARS_PER_TOKEN
 
 # Budgets for one run. Model calls include retries.
-MAX_TOOL_EXECUTIONS = 12
-MAX_MODEL_CALLS = 30
+MAX_TOOL_EXECUTIONS = 24
+MAX_MODEL_CALLS = 60
 # The same tool with the same arguments, back to back: the model is not taking in the results.
 MAX_SAME_CALLS = 3
 # The longest system prompt the options take, and the longest text one edit argument carries.

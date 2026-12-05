@@ -13,7 +13,7 @@ const MAX_LABEL_CHARS = 200;
 const MAX_NOTE_CHARS = 500;
 const MAX_IDS_CHARS = 2000;
 // A run proposes at most one change per tool run, so one card holds every change a run can propose.
-const MAX_PROPOSALS = 12;
+const MAX_PROPOSALS = 24;
 const MAX_DETAIL_CHARS = 500;
 // How much of the text a request was sent with selected is kept to show above it.
 const MAX_SELECTION_SHOWN = 200;

@@ -118,7 +118,7 @@ regenerated reply, another branch), it is told.
 - One assistant request runs at a time across the app; one sent from another tab
   fails with "Another generation is already running". Story chats still
   generate alongside it.
-- A request runs at most 12 tools. A bigger job takes more than one request: ask
+- A request runs at most 24 tools. A bigger job takes more than one request: ask
   it to continue.
 - A request is at most half the **Context** size, 40,000 characters at the
   default, and a selection at most 20,000.

@@ -157,7 +157,7 @@ correction, and a strict-schema `null` for an optional field is the only
 normalization. The correction names a wrong type's received value and, for an
 unknown field, the fields the tool takes.
 
-A run allows 12 tool executions and 30 model calls, retries included. When the
+A run allows 24 tool executions and 60 model calls, retries included. When the
 executions are spent the model gets one more step to reply. The same tool
 called with the same arguments three times in a row ends the run with `limit`
 before the third executes: the model is not taking in the results. The second
