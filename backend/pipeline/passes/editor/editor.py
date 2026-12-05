@@ -25,7 +25,7 @@ from .post_processing import PostProcessingResult, post_processing_active, post_
 
 if TYPE_CHECKING:
     from ....database.models import PhraseGroup
-    from ...state import PipelineConfig, TurnState
+    from ...state import FragmentModel, PipelineConfig, TurnState
 # Pure filter/patch helpers live in the analysis layer (analysis/patching.py) so non-pipeline consumers (Document mode) can
 # share them; re-imported here under their original names so this module's surface is unchanged.
 from ....analysis.patching import PatchError, PatchErrorKind, apply_id_patches, filter_audit_report_to_text
@@ -159,10 +159,12 @@ async def editor_pass(
     judge_config: JudgeConfig | None = None,
     subject_history: Sequence[TaggedReply] | None = None,
     timing_entries: list[GenerationTimingRow] | None = None,
+    fragment_models: Mapping[str, FragmentModel] | None = None,
 ) -> AsyncIterator[Mapping[str, Any]]:
     """Run the audit/edit loop, the subject fixation edit, post-processing fragments, and feedback.
 
-    *subject_history* (newest first) turns the subject fixation edit on; None leaves it off.
+    *subject_history* (newest first) turns the subject fixation edit on; None leaves it off. *fragment_models* are the
+    profiles post-processing fragments run their calls on, by fragment id.
 
     A failing call does not end the pass. Its sub-step reports it as a ``failure`` event and keeps what its finished calls
     produced; the later sub-steps still run on the best draft reached.
@@ -261,6 +263,7 @@ async def editor_pass(
                 kv_tracker=kv_tracker,
                 reasoning_on=reasoning_on,
                 reasoning_prefill=reasoning_prefill,
+                fragment_models=fragment_models,
             )
         ):
             if ev["type"] == "done":
@@ -410,6 +413,7 @@ async def editor_stage(
                 judge_config=judge_config,
                 subject_history=subject_history,
                 timing_entries=state.latency_breakdown,
+                fragment_models=cfg.fragment_models,
             ),
             during="editor",
             note="Editor pass failed; keeping the draft it had reached",

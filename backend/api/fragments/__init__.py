@@ -86,7 +86,7 @@ def _checked_gate_write(payload: dict, existing: Mapping[str, Any] | None) -> di
     return payload
 
 
-_PROFILE_TYPES = ("string", "array", AGENTS_FIELD_TYPE, STATE_FIELD_TYPE)
+_PROFILE_TYPES = ("string", "array", AGENTS_FIELD_TYPE, STATE_FIELD_TYPE, "post_processing")
 
 
 def _checked_profile_write(payload: dict, existing: Mapping[str, Any] | None) -> dict:

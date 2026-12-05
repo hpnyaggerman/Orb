@@ -246,14 +246,18 @@ def _decision_candidates(
     return tuple(candidates), tuple(invalid)
 
 
+# Fragment types whose calls are their own in either Director mode: an agents fragment's team, a post-processing edit.
+_OWN_CALL_TYPES = frozenset((AGENTS_FIELD_TYPE, "post_processing"))
+
+
 async def _fragment_models(
     settings: Settings, fragments: Sequence[Mapping[str, Any]], abort_token: AbortToken
 ) -> dict[str, FragmentModel]:
     """The model each fragment that names a profile runs its own call on, by fragment id.
 
-    Only individual fragment processing gives a fragment a call of its own, except an agents fragment, whose calls are its own
-    either way. A profile is resolved once however many fragments name it; one that holds no Agent model settings is skipped,
-    and its fragments run on the Agent lane.
+    Only individual fragment processing gives a Director or state fragment a call of its own; an agents or post-processing
+    fragment has its own calls either way. A profile is resolved once however many fragments name it; one that holds no
+    Agent model settings is skipped, and its fragments run on the Agent lane.
     """
     if not agent_enabled(settings):
         return {}
@@ -262,7 +266,7 @@ async def _fragment_models(
     models: dict[str, FragmentModel] = {}
     for fragment in fragments:
         endpoint_id = fragment.get("profile_endpoint_id")
-        if not endpoint_id or not (individual or fragment.get("field_type") == AGENTS_FIELD_TYPE):
+        if not endpoint_id or not (individual or fragment.get("field_type") in _OWN_CALL_TYPES):
             continue
         if endpoint_id not in by_endpoint:
             overlay = await db.get_agent_lane_overlay(endpoint_id)

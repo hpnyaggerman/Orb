@@ -600,18 +600,22 @@ function _readInteractiveFragForm() {
   return fieldType === "decision" ? { ...base, ...readDecisionFields() } : base;
 }
 
-// The fragment types that get a model call of their own, and so may name a profile: an agents fragment always, the others
-// under individual fragment processing.
-const PROFILE_TYPES = new Set(["string", "array", "agents", "state"]);
+// The fragment types that get a model call of their own, and so may name a profile: agents and post-processing fragments
+// always, the others under individual fragment processing.
+const PROFILE_TYPES = new Set(["string", "array", "agents", "state", "post_processing"]);
+const ALWAYS_OWN_CALLS = new Set(["agents", "post_processing"]);
 
 function _ownCalls(fieldType) {
-  return fieldType === "agents" || S.directorIndividualFragments;
+  return ALWAYS_OWN_CALLS.has(fieldType) || S.directorIndividualFragments;
 }
 
+const PROFILE_HINTS = {
+  agents: "(runs the orchestrator and its agents)",
+  post_processing: "(runs this fragment's edit call)",
+};
+
 function _profileHint(fieldType) {
-  return fieldType === "agents"
-    ? "(runs the orchestrator and its agents)"
-    : "(runs this fragment's own call when Individual fragment processing is on)";
+  return PROFILE_HINTS[fieldType] || "(runs this fragment's own call when Individual fragment processing is on)";
 }
 
 // Global fragments only: a card travels between installs, and profile ids do not.

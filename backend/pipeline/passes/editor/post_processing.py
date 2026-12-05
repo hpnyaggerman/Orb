@@ -6,8 +6,8 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator, Mapping, Sequence
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any
 
 from ....analysis.detectors.subject_fixation import confirm, nominate, presence_streaks
 from ....analysis.healing import heal_deletion
@@ -24,6 +24,9 @@ from ..judge import JudgeConfig
 from .gate import GATE_BUDGET_SECONDS, gate_question, judge_gate
 from .prompts import build_post_processing_prompt, build_subject_fixation_prompt
 from .subject_repeats import repeat_scores
+
+if TYPE_CHECKING:
+    from ...state import FragmentModel
 
 logger = logging.getLogger(__name__)
 
@@ -113,8 +116,12 @@ async def _find_replace_call(
     kv_tracker=None,
     reasoning_on: bool = False,
     reasoning_prefill: str = "",
+    hyperparams: Mapping[str, Any] | None = None,
 ) -> AsyncIterator[Mapping[str, Any]]:
-    """One forced ``editor_find_replace`` call over *draft* that extends the Writer's prefix; the reply lands in *resp*."""
+    """One forced ``editor_find_replace`` call over *draft* that extends the Writer's prefix; the reply lands in *resp*.
+
+    *hyperparams* are a profile's samplers; without them the call takes the Agent lane's.
+    """
     trailing: list[ChatMessage] = [
         {"role": "user", "content": writer_user_msg},
         {"role": "assistant", "content": draft},
@@ -127,7 +134,7 @@ async def _find_replace_call(
         trailing=trailing,
         tool_choice=EDITOR_FIND_REPLACE_CHOICE,
         kv_tracker=kv_tracker,
-        **extract_hyperparams(settings, lane="agent"),
+        **(hyperparams if hyperparams is not None else extract_hyperparams(settings, lane="agent")),
         **reasoning_cfg(reasoning_on, reasoning_prefill),
     ):
         yield event
@@ -156,8 +163,12 @@ async def post_processing_step(
     reasoning_on: bool = False,
     reasoning_prefill: str = "",
     timing_entries: list[GenerationTimingRow] | None = None,
+    fragment_models: Mapping[str, FragmentModel] | None = None,
 ) -> AsyncIterator[Mapping[str, Any]]:
     """Run one forced exact-edit call per fragment in ``sort_order``.
+
+    A fragment that names a profile (*fragment_models*, by fragment id) makes its call there, as a continuation of the same
+    prompt; its gate still asks the Judge.
 
     A fragment with a gate question first asks the Judge about the draft as the earlier fragments left it, and is skipped on a
     no. The gate may also show the Judge some of *recent_replies* (newest first). Every gate in the step shares one
@@ -207,10 +218,11 @@ async def post_processing_step(
                     continue
 
             resp: CompletionMessage = {}
+            own = fragment_models.get(fragment["id"]) if fragment_models else None
             try:
                 async for event in _find_replace_call(
-                    client,
-                    base,
+                    own.client if own else client,
+                    replace(base, model=own.model) if own else base,
                     resp,
                     current,
                     build_post_processing_prompt(fragment, draft=current, reasoning_on=reasoning_on),
@@ -219,6 +231,7 @@ async def post_processing_step(
                     kv_tracker=kv_tracker,
                     reasoning_on=reasoning_on,
                     reasoning_prefill=reasoning_prefill,
+                    hyperparams=own.hyperparams if own else None,
                 ):
                     yield event
             except Exception as exc:

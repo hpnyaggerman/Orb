@@ -8,6 +8,11 @@ Create or edit an Interactive Fragment and choose **post-processing (edits
 reply)** as its Field Type. The **Injection Label** becomes the Editor task
 heading, and **Description** is the instruction the Editor follows.
 
+**Profile** runs the fragment's edit call on that profile's Agent model instead
+of the Agent's, with or without Individual fragment processing. A profile with
+no Agent model leaves the call on the Agent. A gate, when the fragment has one,
+still asks the Judge.
+
 The feature is active whenever the Agent and at least one post-processing
 fragment are enabled. It does not depend on the Output Auditor or Length Guard.
 Card-embedded fragments use the same fields and behavior.
