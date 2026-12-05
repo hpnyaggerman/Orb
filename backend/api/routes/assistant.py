@@ -26,6 +26,7 @@ from ...features.assistant import (
     AssistantUnavailable,
     Transcript,
     ViewContext,
+    longest_request,
     run_assistant,
 )
 from ...inference import AbortToken, agent_lane_from_settings, client_from_settings
@@ -168,6 +169,12 @@ async def _resolve_page(context: AssistantViewContext) -> ViewContext:
 async def api_run_assistant(data: AssistantRunRequest, request: Request, operation_id: str = _OPERATION_ID):
     """Stream one assistant request. The run is registered under *operation_id*, which its Stop must name."""
     settings = await get_settings()
+    # Checked before the conversation takes the request: a refused one leaves it as it was.
+    if (length := len(data.text.strip())) > (limit := longest_request(settings)):
+        raise _refuse(
+            f"That message is {length:,} characters. One message to the assistant may be up to {limit:,}, half the size "
+            "its Context option sets: shorten it, or raise Context in the assistant's options."
+        )
     view = await _with_selection(await resolve_view(data.context), data.selection)
     abort_token = AbortToken()
     # A media tool's render runs as a workflow job filed under this run, which the run's Stop cancels and waits for alone.

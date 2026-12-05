@@ -105,8 +105,9 @@ panel to that character's conversation.
 
 The assistant remembers the whole conversation, including everything its tools
 read, so a follow-up such as "now do the same for the other entry" works.
-Recent conversations survive a reload and a restart. A very long conversation drops its
-oldest requests; the log marks where the assistant's memory now starts.
+Recent conversations survive a reload and a restart. A conversation longer than
+the **Context** size set in [Options](options.md) drops its oldest requests;
+the log marks where the assistant's memory now starts.
 
 It reads things when you ask, and does not see your edits as you make them. When
 the chat behind the panel has moved on since the last request (new replies, a
@@ -119,7 +120,8 @@ regenerated reply, another branch), it is told.
   generate alongside it.
 - A request runs at most 12 tools. A bigger job takes more than one request: ask
   it to continue.
-- A request is at most 8,000 characters, and a selection at most 20,000.
+- A request is at most half the **Context** size, 40,000 characters at the
+  default, and a selection at most 20,000.
 - A picture or speech render holds the assistant until it finishes.
 
 ## More
@@ -128,5 +130,6 @@ regenerated reply, another branch), it is told.
   edit, or undo it.
 - [Images and Speech](images-and-speech.md): pictures in the panel, reply
   illustrations, speech.
-- [Options](options.md): Think, tool groups, and the system prompt.
+- [Options](options.md): Think, the context size, tool groups, and the system
+  prompt.
 - [Web Search](web-search.md): set up SearXNG.

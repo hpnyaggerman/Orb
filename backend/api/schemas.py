@@ -11,7 +11,13 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ..core.domain_types import AgentLane, CompletionMode, EndpointKind
-from ..features.assistant import MAX_ITEM_CHARS, MAX_SELECTION_CHARS
+from ..features.assistant import (
+    MAX_CONTEXT_TOKENS,
+    MAX_ITEM_CHARS,
+    MAX_REQUEST_CHARS,
+    MAX_SELECTION_CHARS,
+    MIN_CONTEXT_TOKENS,
+)
 
 
 class _PartialUpdate(BaseModel):
@@ -107,6 +113,7 @@ class SettingsUpdate(_PartialUpdate):
     global_proxy_enabled: bool | None = None
     global_proxy_url: str | None = Field(default=None, max_length=500)
     message_remote_content: bool | None = None
+    assistant_context_tokens: int | None = Field(default=None, ge=MIN_CONTEXT_TOKENS, le=MAX_CONTEXT_TOKENS)
 
     @field_validator("global_proxy_url")
     @classmethod
@@ -1059,7 +1066,7 @@ class AssistantRunRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    text: str = Field(min_length=1, max_length=MAX_ITEM_CHARS)
+    text: str = Field(min_length=1, max_length=MAX_REQUEST_CHARS)
     context: AssistantViewContext
     selection: AssistantSelection | None = None
     # The browser's own name for its conversation. The server holds that conversation's messages; the browser sends none.

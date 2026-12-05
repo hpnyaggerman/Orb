@@ -10,7 +10,6 @@ import {
   findProposal,
   handoffOutcome,
   isSendKey,
-  MAX_ITEM_CHARS,
   newId,
   parseTranscript,
   pendingProposalIds,
@@ -55,6 +54,7 @@ import { charactersView, S, subscribe } from "./state.js";
 import { refreshState } from "./state_panel.js";
 import { requestSendPermission } from "./tabLock.js";
 import { $, toast } from "./utils.js";
+import { validate } from "./validate.js";
 
 // One key per chat, by the key of the character it is about.
 const LS_CHAT = "orb-assistant-chat:";
@@ -70,6 +70,9 @@ const PERSISTED_EVENTS = new Set(["tool_start", "tool_result", "handoff", "done"
 const APPLY_KIND = "assistant-apply";
 // The longest selection a request carries; the server shows the model less and says how much it left out.
 const MAX_SELECTION_CHARS = 20000;
+// As the server measures a conversation: four characters a token, and one request up to half the conversation's size.
+const CHARS_PER_TOKEN = 4;
+const DEFAULT_CONTEXT_TOKENS = 20000;
 // How much of the selection the label under the input shows, and a request's bubble keeps.
 const SCOPE_SELECTION_CHARS = 40;
 const SHOWN_SELECTION_CHARS = 200;
@@ -602,8 +605,13 @@ async function stream(chat, body, context, request, removed = []) {
  */
 function submit(text, replaced = null) {
   if (activeOperation() || !text) return null;
-  if (text.length > MAX_ITEM_CHARS) {
-    toast(`Keep a message to the assistant under ${MAX_ITEM_CHARS} characters.`, true);
+  const limit = longestRequest();
+  if (text.length > limit) {
+    const [length, most] = [text.length, limit].map((count) => count.toLocaleString("en-US"));
+    toast(
+      `That message is ${length} characters. One message may be up to ${most}, half the assistant's Context size: shorten it, or raise Context in Options.`,
+      true,
+    );
     return null;
   }
   if (!requestSendPermission()) return null;
@@ -648,8 +656,13 @@ const offGroups = (switches) =>
     .flatMap(([id, on]) => (on ? [] : [id]))
     .sort();
 
+const contextTokens = () => S.settings?.assistant_context_tokens || DEFAULT_CONTEXT_TOKENS;
+const longestRequest = () => Math.floor((contextTokens() * CHARS_PER_TOKEN) / 2);
+
 function paintOptions() {
   $("assistant-think").checked = Boolean(S.settings?.assistant_reasoning);
+  const context = $("assistant-context-tokens");
+  if (document.activeElement !== context) context.value = contextTokens();
   const off = offGroups(S.settings?.assistant_tool_groups);
   for (const box of categoryBoxes()) box.checked = !off.includes(box.dataset.category);
   const searx = $("assistant-searxng-url");
@@ -680,6 +693,15 @@ function storeOptions() {
   const patch = {};
   const think = $("assistant-think").checked;
   if (think !== Boolean(S.settings?.assistant_reasoning)) patch.assistant_reasoning = think;
+  const tokens = Number($("assistant-context-tokens").value);
+  if (tokens !== contextTokens()) {
+    const checked = validate.validateSetting("assistant_context_tokens", tokens);
+    if (checked.valid) patch.assistant_context_tokens = tokens;
+    else {
+      toast(checked.error, true);
+      $("assistant-context-tokens").value = contextTokens();
+    }
+  }
   const off = categoryBoxes()
     .flatMap((box) => (box.checked ? [] : [box.dataset.category]))
     .sort();

@@ -263,6 +263,7 @@ Write a haiku about the sea.&lt;|im_end|&gt;
     </div>
     <div class="asst-options hidden" id="assistant-options" data-wf-action="assistant:option" data-wf-on="change">
       <label class="asst-option" title="Let the model think before each step: slower, but steadier on harder requests"><span>Think</span><span class="tog"><input type="checkbox" id="assistant-think"><span class="tog-slider"></span></span></label>
+      <label class="asst-option asst-number" title="How much of this conversation the model is sent, in tokens estimated at four characters each. Past it the assistant forgets the oldest requests. One message may take up to half of it. Keep it within what the model's context window has left after the assistant's own prompt and tools."><span>Context (tokens)</span><input type="number" id="assistant-context-tokens" min="4000" max="2000000" step="1000" inputmode="numeric" autocomplete="off"></label>
       <div class="asst-options-label">Tools the assistant may use</div>
       <label class="asst-option" title="Read, create and edit cards and personas"><span>Characters and personas</span><span class="tog"><input type="checkbox" data-category="characters" checked><span class="tog-slider"></span></span></label>
       <label class="asst-option" title="Read and edit messages, start and branch chats, regenerate or continue replies"><span>Chats and messages</span><span class="tog"><input type="checkbox" data-category="chats" checked><span class="tog-slider"></span></span></label>

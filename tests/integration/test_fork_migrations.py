@@ -40,6 +40,7 @@ _SHIPPED = (
     "8006_state_curation",
     "8007_global_proxy",
     "8008_message_remote_content",
+    "8009_assistant_context_tokens",
 )
 
 

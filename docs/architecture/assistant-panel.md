@@ -49,9 +49,9 @@ POST /api/assistant/run?operation_id=<id>
     pending? }
 ```
 
-`text` is the new request, at most 8,000 characters, and nothing else of the
-transcript is sent: the server holds the conversation `session` names (see
-[The conversation](#the-conversation)). `context` is the view captured at Send.
+`text` is the new request, at most half the conversation's size, and nothing
+else of the transcript is sent: the server holds the conversation `session`
+names (see [The conversation](#the-conversation)). `context` is the view captured at Send.
 The server checks every id and how they relate before the model is called: a
 chat view names its chat, a document view names its document and nothing else,
 a character must be the chat's own or a member of the group. A group view never
@@ -218,9 +218,14 @@ a `[changes]` tool only for what the latest request asks.
 
 Each result is at most 6,000 characters as encoded; tools bound their own
 output, and an oversized one becomes an error result rather than a cut value.
-The conversation, excluding the system prompt and tool schemas, is held to
-80,000 characters: a fixed size, since Orb has no setting for an endpoint's
-context window. Text results are bounded independently; pictures each consume
+The conversation, excluding the system prompt and tool schemas, is held to the
+size the `assistant_context_tokens` setting gives it, the panel's **Context**
+option: 20,000 tokens unless changed, between 4,000 and 2,000,000, measured at
+four characters a token (`context_chars`). Orb does not know an endpoint's
+context window, so the user sets how much of it the conversation may take. One
+request may be up to half that size (`longest_request`); a longer one is
+refused with a 422 before the conversation takes it, so the conversation stays
+as it was. Text results are bounded independently; pictures each consume
 an 8,192-character allowance. Only past the budget does anything go: the oldest requests, whole, until
 the conversation is a quarter under it, so the cut that rewrites the prefix is
 made rarely. The stream then says so (`trimmed`), naming the oldest request the model still reads, and the log marks

@@ -29,8 +29,6 @@ from ...inference import (
     without_reasoning,
 )
 from .contracts import (
-    CONTEXT_BUDGET_CHARS,
-    CONTEXT_SLACK_CHARS,
     IMAGE_CONTEXT_CHARS,
     MAX_MODEL_CALLS,
     MAX_RESULT_CHARS,
@@ -48,6 +46,7 @@ from .contracts import (
     ToolOutput,
     Transcript,
     ViewContext,
+    context_chars,
     encode_result,
     is_request_message,
     tool_pictures,
@@ -393,8 +392,8 @@ async def run_assistant(
     result. However the run ends, *keep* is handed the conversation with this request in it: a call cut off before its
     result is answered as unknown, and a request that got no answer is closed with a line saying how it ended.
 
-    Only a conversation past ``CONTEXT_BUDGET_CHARS`` loses anything: its oldest requests, whole, a quarter of the budget at
-    a time. A single request that cannot fit ends with ``limit``.
+    Only a conversation past the size its ``assistant_context_tokens`` setting gives it loses anything: its oldest
+    requests, whole, a quarter of that size at a time. A single request that cannot fit ends with ``limit``.
 
     The same call made ``MAX_SAME_CALLS`` times in a row ends the run before the last of them executes.
 
@@ -449,12 +448,17 @@ async def run_assistant(
             instructions=settings["assistant_instructions"],
         ),
     }
+    # The conversation's size in characters, which is what every message is measured in, and how far under it the
+    # conversation is brought once it passes it. Dropping its oldest requests rewrites what the model already read and
+    # re-reads everything after, so it is done rarely and in bulk.
+    budget = context_chars(settings)
+    slack = budget // 4
     history: list[WireMessage] = []
     if transcript is not None:
         own = reasoning and (transcript.model, transcript.endpoint) == (model, endpoint)
         history = [*transcript.messages] if own else [without_reasoning(message) for message in transcript.messages]
         history = _distinct_calls(history)
-    if _chars([latest]) > CONTEXT_BUDGET_CHARS:
+    if _chars([latest]) > budget:
         raise AssistantUnavailable("That request is too long for the assistant. Shorten it and send it again.")
     run: list[WireMessage] = []
     model_calls = executions = 0
@@ -471,11 +475,11 @@ async def run_assistant(
         """Whether the conversation fits its budget, once its oldest requests have gone if it did not. This request stays."""
         nonlocal trimmed
         request_chars = _chars([latest, *run])
-        if _chars(history) + request_chars > CONTEXT_BUDGET_CHARS:
-            kept = _newest_requests(history, CONTEXT_BUDGET_CHARS - CONTEXT_SLACK_CHARS - request_chars)
+        if _chars(history) + request_chars > budget:
+            kept = _newest_requests(history, budget - slack - request_chars)
             trimmed = trimmed or len(kept) < len(history)
             history[:] = kept
-        return _chars(history) + request_chars <= CONTEXT_BUDGET_CHARS
+        return _chars(history) + request_chars <= budget
 
     def oldest_held() -> AssistantEvent:
         """That the budget dropped the oldest requests, naming the oldest one the model still reads."""

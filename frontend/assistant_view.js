@@ -3,7 +3,10 @@
 import { EDIT_ICON } from "./icons.js";
 import { esc, escAttr, sentenceDiff, workflowAttachmentUrl } from "./utils.js";
 
-export const MAX_ITEM_CHARS = 8000;
+// The longest text one entry carries: as long as the longest request the server reads.
+const MAX_ITEM_CHARS = 4000000;
+// The text one chat keeps between page loads: what a hundred entries came to while each was held to 8,000 characters.
+const MAX_STORED_CHARS = 800000;
 const MAX_ITEMS = 100;
 const TRIMMED_ITEMS = 80;
 const MAX_LABEL_CHARS = 200;
@@ -243,9 +246,25 @@ export function parseTranscript(raw) {
   return items.slice(-MAX_ITEMS);
 }
 
-/** What is kept between page loads: summaries and ids, never a live run's state or an actionable proposal. */
+// A card keeps the request it answered, and every other entry its own text.
+const entryChars = (item) => (item.request ?? item.text ?? "").length;
+const shortened = (item, room) =>
+  item.request ? { ...item, request: item.request.slice(0, room) } : { ...item, text: item.text.slice(0, room) };
+
+/**
+ * What is kept between page loads: summaries and ids, never a live run's state or an actionable proposal. The newest
+ * entries are kept whole while their text fits MAX_STORED_CHARS; the entry that passes it is cut to what is left, and
+ * the ones before it go.
+ */
 export function storedTranscript(items) {
-  return items.map(storedItem).filter(Boolean).slice(-MAX_ITEMS);
+  const kept = [];
+  let room = MAX_STORED_CHARS;
+  for (const item of items.map(storedItem).filter(Boolean).slice(-MAX_ITEMS).reverse()) {
+    if (room <= 0) break;
+    kept.unshift(entryChars(item) > room ? shortened(item, room) : item);
+    room -= entryChars(item);
+  }
+  return kept;
 }
 
 /** Drop the oldest entries past the cap, in place. The log is the reader's record only: the server holds the conversation. */

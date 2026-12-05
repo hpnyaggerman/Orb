@@ -265,6 +265,7 @@ const NUMBER_SETTINGS = {
   repetition_penalty: [1, 2, "Repetition penalty"],
   length_guard_max_words: [50, 4000, "Max words", true],
   length_guard_max_paragraphs: [1, 20, "Max paragraphs", true],
+  assistant_context_tokens: [4000, 2000000, "Context", true],
 };
 
 function boundedNumber(value, min, max, label, integer = false) {

@@ -74,6 +74,7 @@ class _SettingsBase(ConnectionSettings):
     global_proxy_enabled: ReadOnly[int]
     global_proxy_url: ReadOnly[str]  # used by every outbound connection without a proxy of its own while the switch is on
     message_remote_content: ReadOnly[int]  # messages may show outside pictures, clips and fonts, as this server's copies
+    assistant_context_tokens: ReadOnly[int]  # the size of the assistant's conversation, at four characters a token
     workflows_globally_enabled: ReadOnly[int]
 
 

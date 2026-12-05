@@ -12,26 +12,39 @@ from pydantic import BaseModel, ConfigDict
 
 from ...core import WireMessage
 from ...core.llm_types import ImagePart
+from ...core.settings import Settings
+from ...core.utils import CHARS_PER_TOKEN
 
 # Budgets for one run. Model calls include retries.
 MAX_TOOL_EXECUTIONS = 12
 MAX_MODEL_CALLS = 30
 # The same tool with the same arguments, back to back: the model is not taking in the results.
 MAX_SAME_CALLS = 3
-# The longest request the browser may send.
+# The longest system prompt the options take, and the longest text one edit argument carries.
 MAX_ITEM_CHARS = 8000
-# The conversation the model is sent, excluding the system prompt and tool schemas: every request, call and result so far.
-# Orb has no setting for an endpoint's context window, so this is a fixed size, about 20,000 tokens.
-CONTEXT_BUDGET_CHARS = 80_000
-# How far under the budget the conversation is brought once it passes it. Dropping its oldest requests rewrites what the
-# model already read and re-reads everything after, so it is done rarely and in bulk.
-CONTEXT_SLACK_CHARS = CONTEXT_BUDGET_CHARS // 4
+# The bounds of the setting ``assistant_context_tokens``: the size of the conversation the model is sent, excluding the
+# system prompt and tool schemas. Orb does not know an endpoint's context window, so the user sets how much of it the
+# conversation may take.
+MIN_CONTEXT_TOKENS = 4_000
+MAX_CONTEXT_TOKENS = 2_000_000
+# The longest request the server reads at all; how long one may be follows from the setting (``longest_request``).
+MAX_REQUEST_CHARS = MAX_CONTEXT_TOKENS * CHARS_PER_TOKEN // 2
 MAX_RESULT_CHARS = 6000
 # The longest selection the browser may send with a request, and how much of it the view note shows.
 MAX_SELECTION_CHARS = 20_000
 SELECTION_NOTE_CHARS = 2000
 # Charge vision inputs by a fixed allowance rather than the size of their base64 encoding.
 IMAGE_CONTEXT_CHARS = 8192
+
+
+def context_chars(settings: Settings) -> int:
+    """The size of the conversation the model is sent, in the characters every message is measured in."""
+    return settings["assistant_context_tokens"] * CHARS_PER_TOKEN
+
+
+def longest_request(settings: Settings) -> int:
+    """How long one request may be: half the conversation's size, so that it leaves room for the work it asks for."""
+    return context_chars(settings) // 2
 
 
 def encode_result(value: object) -> str:

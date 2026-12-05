@@ -351,6 +351,7 @@ DEFAULT_SETTINGS: Settings = {
     "global_proxy_enabled": 0,
     "global_proxy_url": "",
     "message_remote_content": 0,
+    "assistant_context_tokens": 20000,
     "workflows_globally_enabled": 1,
 }
 
