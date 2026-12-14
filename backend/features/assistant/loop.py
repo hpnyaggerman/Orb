@@ -312,6 +312,19 @@ def _fault(response: Mapping[str, Any], forced: str | None, names: Mapping[str, 
     return f"[Nothing ran: {what}. {wanted}.]"
 
 
+def _prose_answer(response: Mapping[str, Any]) -> str:
+    """The answer a reply wrote as plain text instead of a step call, or empty when it made a call or said nothing.
+
+    An endpoint that cannot force a tool call (the Messages surface refuses ``tool_choice: tool``/``any`` for some models and
+    the transport retries with ``auto``) lets the model answer the request directly. That prose is the answer, not an
+    unusable step: a forced step call is the protocol's wish, and the user still wants what the model wrote.
+    """
+    if response.get("tool_calls") or parse_tool_calls(response):
+        return ""
+    content = response.get("content")
+    return content.strip() if isinstance(content, str) else ""
+
+
 def _any_call(response: Mapping[str, Any], names: Mapping[str, Any]) -> tuple[str, dict[str, Any]] | None:
     """The single-call protocol's ``(tool, arguments)``: one whole call to a listed tool, or to ``reply`` with its answer."""
     calls = parse_tool_calls(response)
@@ -470,6 +483,8 @@ async def run_assistant(
     committed: list[str] = []
     made: dict[str, ToolOutput] = {}
     last_call, same_calls = "", 0
+    # Whether the last tool this request ran returned output, so a plain-text reply after it can be taken as the answer.
+    tool_succeeded = False
     # Set when the budget drops the oldest requests, until the browser has been told where the conversation now begins.
     trimmed = False
 
@@ -587,11 +602,38 @@ async def run_assistant(
                         forced != STEP_TOOL_NAME or _step_choice(arguments, by_name, plain_answer=plain_answer)
                     ):
                         return response, forced, arguments
+                # An endpoint that cannot force a call (the Messages surface refuses ``tool_choice: tool``/``any`` for some
+                # models and the transport retries with ``auto``) lets the model answer the request directly. That prose is
+                # the answer, carried as the ``reply`` call it stands in for, not an unusable reply. Re-checked here because
+                # the refusal is learned from this very call: a forced step that was coerced to ``auto`` is not a fault.
+                coerced = (forced is None or forced == STEP_TOOL_NAME) and not honors_forced_tool_choice(
+                    endpoint, model, thinking
+                )
+                # Some providers ignore ``required`` silently once a tool result is in (StepFun, Qwen 3.8 thinking on OpenRouter,
+                # measured 2026-12-14): the model writes its final answer as text, and asked again writes it again. A finished
+                # reply after a tool this request ran is that answer. Nothing is learned from it: ignoring ``required`` on a
+                # final answer says nothing about named forcing, which the workflows rely on.
+                answered = forced is None and tool_succeeded and response.get("finish_reason") == "stop"
+                prose = _prose_answer(response) if coerced or answered else ""
+                if prose:
+                    return (
+                        (response, REPLY, {"message": prose})
+                        if forced is None
+                        else (response, STEP_TOOL_NAME, {"tool": REPLY, "message": prose})
+                    )
                 if arguments is None and _several_calls(response):
                     problem, note = _SEVERAL, _one_at_a_time(forced)
                 else:
                     problem, note = _UNREADABLE, _fault(response, forced, by_name)
-            logger.warning("Assistant: %s reply unusable on attempt %d: %s", forced or "step", attempt + 1, problem)
+            # What the model sent, so a reply refused again can be told apart: prose, an unknown tool, other arguments.
+            sent = {key: response[key] for key in ("finish_reason", "content", "tool_calls") if response.get(key)}
+            logger.warning(
+                "Assistant: %s reply unusable on attempt %d: %s Reply: %.800s",
+                forced or "step",
+                attempt + 1,
+                problem,
+                json.dumps(sent, ensure_ascii=False, default=str),
+            )
         raise AssistantUnavailable(f"{problem} The assistant stopped after one retry.")
 
     async def answer() -> tuple[CompletionMessage, str]:
@@ -630,7 +672,8 @@ async def run_assistant(
                 call_id = f"step{step_number}"
                 called = assistant_tool_call(response, STEP_TOOL_NAME, {"tool": name, "message": message}, call_id)
             if name == REPLY:
-                if plain_answer:
+                # A plain-answer endpoint writes the answer in the next call, unless the step already wrote it directly.
+                if plain_answer and not message:
                     run.extend([called, tool_result(call_id, _ANSWER_NOW)])
                     yield {"type": "progress", "label": "Writing…"}
                     response, message = await answer()
@@ -701,6 +744,7 @@ async def run_assistant(
                         output = task.result()
                 except ToolFailure as exc:
                     failure = str(exc)
+            tool_succeeded = output is not None
             last = f"\n\n{_LAST_RUN}" if executions >= MAX_TOOL_EXECUTIONS else ""
             if same_calls == MAX_SAME_CALLS - 1:
                 last += f"\n\n{_SAME_AGAIN}"

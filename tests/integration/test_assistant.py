@@ -443,6 +443,42 @@ async def test_a_request_carries_the_selection_and_is_told_when_the_budget_drops
     assert [m["content"] for m in calls[-1] if m["role"] == "user"][0] == "request 3"
 
 
+async def test_prose_is_the_answer_when_the_endpoint_cannot_force_a_tool_call(client, db, monkeypatch):
+    # A Messages endpoint refuses ``tool_choice: tool``/``any`` for some models and the transport retries with ``auto``, so
+    # the model may answer the request in plain text. That prose is the reply, not a step that failed to parse.
+    from backend.inference import endpoint_profiles
+
+    settings = await get_settings()
+    pair = (settings["endpoint_url"], settings["model_name"])
+    endpoint_profiles.note_forced_tool_choice_ignored(*pair)
+    try:
+        _script(monkeypatch, {"type": "done", "message": {"content": "Kai bows and says nothing."}})
+        events = frames(await client.post_checked(RUN, json=_body()))
+    finally:
+        endpoint_profiles._FORCED_CHOICE_IGNORED.discard(pair)
+    assert [event for event, _ in events] == ["start", "progress", "assistant_message", "done"]
+    assert events[-2] == ("assistant_message", {"text": "Kai bows and says nothing.", "final": True})
+    assert events[-1] == ("done", {"reason": "reply", "message": ""})
+
+
+async def test_a_finished_plain_text_reply_after_a_tool_result_is_the_answer(client, library, monkeypatch):
+    # Measured on OpenRouter 2026-12-14: StepFun and Qwen 3.8 ignore ``required`` once a tool result is in, and write the
+    # final answer as text however often they are asked. Before any tool has run, the same text is still a failed step.
+    from backend.inference import endpoint_profiles
+
+    settings = await get_settings()
+    answer = "You have three characters: Ivo, Kestrel and Mara."
+    _script(
+        monkeypatch,
+        _call("query_library", {"sql": "SELECT name FROM characters"}),
+        {"type": "done", "message": {"content": answer, "finish_reason": "stop"}},
+    )
+    events = frames(await client.post_checked(RUN, json=_body("Which characters do I have?")))
+    assert events[-2] == ("assistant_message", {"text": answer, "final": True})
+    assert events[-1] == ("done", {"reason": "reply", "message": ""})
+    assert (settings["endpoint_url"], settings["model_name"]) not in endpoint_profiles._FORCED_CHOICE_IGNORED
+
+
 async def test_a_failed_model_or_a_missing_endpoint_ends_the_stream_with_one_error(client, db, monkeypatch):
     unreadable = {"type": "done", "message": {"content": "I will look."}}
     _script(monkeypatch, unreadable, unreadable)
