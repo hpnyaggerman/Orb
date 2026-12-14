@@ -626,7 +626,7 @@ async def run_assistant(
                 else:
                     problem, note = _UNREADABLE, _fault(response, forced, by_name)
             # What the model sent, so a reply refused again can be told apart: prose, an unknown tool, other arguments.
-            sent = {key: response[key] for key in ("finish_reason", "content", "tool_calls") if response.get(key)}
+            sent = {key: value for key in ("finish_reason", "content", "tool_calls") if (value := response.get(key))}
             logger.warning(
                 "Assistant: %s reply unusable on attempt %d: %s Reply: %.800s",
                 forced or "step",
