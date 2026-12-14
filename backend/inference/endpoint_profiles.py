@@ -637,18 +637,23 @@ def recover_from_error(endpoint_url: str, model: str, body: dict, status: int, t
     """
     tc = body.get("tool_choice")
     low = text.lower()
-    native_forced_rejected = (
+    # The Messages shape (any, tool) or the OpenAI one (required, a named function): a gateway in front of a model that refuses
+    # forced choice passes the model's refusal on whichever shape it was sent.
+    anthropic_shape = isinstance(tc, Mapping) and tc.get("type") in {"any", "tool"}
+    forced_rejected = (
         status == 400
-        and isinstance(tc, Mapping)
-        and tc.get("type") in {"any", "tool"}
+        and (
+            anthropic_shape
+            or (is_forced_tool_choice(tc) and not (isinstance(tc, Mapping) and tc.get("type") in {"auto", "none"}))
+        )
         and "tool_choice" in low
         and any(marker in low for marker in ("not supported", "unsupported", "not allowed"))
     )
-    if native_forced_rejected:
+    if forced_rejected:
         _TOOL_CHOICE_AUTO_ONLY.add((endpoint_url, model))
         note_forced_tool_choice_ignored(endpoint_url, model)
-        body["tool_choice"] = {"type": "auto"}
-        return f"Model {model} rejected forced Anthropic tool choice; retrying with auto."
+        body["tool_choice"] = {"type": "auto"} if anthropic_shape else "auto"
+        return f"Model {model} rejected a forced tool choice; retrying with auto."
     if "tool_choice" in body and _is_tool_choice_auto_only(status, text):
         _TOOL_CHOICE_AUTO_ONLY.add((endpoint_url, model))
         tc = body["tool_choice"]
